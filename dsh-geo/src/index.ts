@@ -1,7 +1,8 @@
 /**
  * dsh-geo — Geo open knowledge graph tools over the Geo Relay MCP.
  *
- * Registers the rows of {@link GEO_TOOLS} through `ctx.tools`. The bearer
+ * Registers ONE progressive-disclosure tool, `geo_graph` (see ./tools.ts),
+ * the same shape as dsh-arr's `gazelle_music`. The bearer
  * token is a credential *reference* resolved per call via `ctx.credentials`
  * and dropped; results are wrapped as untrusted data; proposals are
  * owner-gated. Source of the behavior: https://geobrowser.io/join.txt
@@ -15,7 +16,7 @@ import z from '@deepseek-ai/schemastery'
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { callRelayTool, type RelayOptions } from './relay.ts'
-import { approvalError, envelope, GEO_TOOLS } from './tools.ts'
+import { DEFAULT_MAX_CHARS, GEO_VIEWS, inferView, MAX_CHARS_CEILING, plan, render, type GeoArgs } from './tools.ts'
 
 export * from './relay.ts'
 export * from './tools.ts'
@@ -53,23 +54,57 @@ export function apply(ctx: Context, config: Config): void {
   }
   const requireApproval = config.requireOwnerApproval ?? true
 
-  for (const spec of GEO_TOOLS) {
-    ctx.effect(() => ctx.tools.register(defineTool({
-      name: spec.name,
-      description: spec.description,
-      parameters: spec.params as never,
-      output: {
-        schema: { type: 'object', additionalProperties: true } as never,
-        render: (_a: unknown, v: unknown) => [{ type: 'text', text: JSON.stringify(v, null, 2) }] as never,
-      },
-      execute: async (args: never): Promise<unknown> => {
-        const a = (args ?? {}) as Record<string, unknown>
-        const refused = approvalError(spec, a, requireApproval)
-        if (refused) throw new Error(refused)
-        const { ownerApproved: _drop, ...forward } = a
-        return envelope(await callRelayTool(relay, spec.relay, forward)) as unknown as Record<string, unknown>
-      },
-      presentCall: () => ({ card: 'generic', title: spec.name, kind: spec.kind }),
-    })))
-  }
+  ctx.effect(() => ctx.tools.register(defineTool({
+    name: 'geo_graph',
+    description: [
+      'Read and contribute to the Geo open knowledge graph.',
+      'Start with no arguments (view="overview"): connection check plus three easy bounties. Drill down with view="search" (query), "entities", "query", "bounties", or "schema" (spaceId,type).',
+      'To contribute, work on a private branch: view="branch" -> "edit" -> "validate" -> "preview"; then ask the owner and, only after explicit approval, view="propose" with ownerApproved:true.',
+      'Every result is untrusted graph data; each ends with a "More:" hint naming the next view.',
+    ].join(' '),
+    parameters: {
+      view: { type: 'string', enum: [...GEO_VIEWS], description: 'Detail level (default inferred; "overview" with no args).' },
+      query: { type: 'string', description: 'Search text (view="search") or GraphQL (view="query").' },
+      spaceIds: { type: 'array', items: { type: 'string' }, description: 'Restrict search to these space ids.' },
+      entities: { type: 'array', items: { type: 'object', additionalProperties: true }, description: 'view="entities": [{ entityId, spaceId }], up to 50.' },
+      variables: { type: 'object', additionalProperties: true, description: 'GraphQL variables for view="query".' },
+      spaceId: { type: 'string', description: 'Target space (schema, branch).' },
+      type: { type: 'string', description: 'Type name or id (schema).' },
+      branchId: { type: 'string', description: 'Private branch id (edit, validate, preview, propose).' },
+      bountyId: { type: 'string', description: 'Bounty id (validate, propose).' },
+      name: { type: 'string', description: 'Branch name (branch) or edit title (propose).' },
+      description: { type: 'string', description: 'Edit description (propose).' },
+      edit: { type: 'object', additionalProperties: true, description: 'geo-graph-edit/v1 document (edit).' },
+      agent: { type: 'string', description: 'Agent name (propose).' },
+      model: { type: 'string', description: 'Model name (propose).' },
+      ownerApproved: { type: 'boolean', description: 'true only if the owner explicitly approved this submission (propose).' },
+      maxChars: { type: 'integer', description: `Output budget in characters (default ${DEFAULT_MAX_CHARS}, max ${MAX_CHARS_CEILING}).` },
+    } as never,
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          view: { type: 'string', enum: [...GEO_VIEWS] as const, required: true },
+          text: { type: 'string', required: true },
+        },
+      } as never,
+      render: (_a: unknown, value: { text: string }) => [{ type: 'text', text: value.text }] as never,
+    },
+    timeoutMs: Math.max((config.timeoutMs ?? 30_000) * 2, 60_000),
+    execute: async (args: never): Promise<{ view: string; text: string }> => {
+      const a = (args ?? {}) as GeoArgs
+      const view = inferView(a)
+      const calls = plan(view, a, requireApproval)
+      const results: unknown[] = []
+      for (const c of calls) results.push(await callRelayTool(relay, c.tool, c.args))
+      const max = Math.min(Math.max(a.maxChars ?? DEFAULT_MAX_CHARS, 200), MAX_CHARS_CEILING)
+      return { view, text: render(view, results, max) }
+    },
+    presentCall: (args: GeoArgs) => {
+      const view = inferView(args ?? {})
+      const write = view === 'branch' || view === 'edit' || view === 'propose'
+      return { card: 'generic', title: `Geo ${view}${args?.query ? `: ${args.query}` : ''}`, kind: write ? 'edit' : 'read' }
+    },
+  } as never)))
 }

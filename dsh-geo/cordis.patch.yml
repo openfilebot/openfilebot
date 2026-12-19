@@ -1,8 +1,7 @@
 # dsh-geo bundle: Geo open knowledge graph tools over the Geo Relay MCP.
 #
-# Read tools (geo_whoami, geo_search, geo_list_bounties, geo_get_space_schema,
-# geo_query_gql, geo_fetch_entities, geo_preview_branch, geo_validate_branch)
-# and write tools (geo_fork_branch, geo_apply_edit, geo_propose_changes).
+# One progressive-disclosure tool, geo_graph: view = overview (default) | search |
+# entities | query | bounties | schema | branch | edit | validate | preview | propose.
 #
 # Credentials: `tokenRef` is a credential *reference* (ctx.credentials), never
 # a token. The geo_agt_... key is resolved per call and dropped; it never
@@ -13,7 +12,7 @@
 # Safety rails built in:
 #   - every result is wrapped {source:'geo', untrusted:true, data} — graph text
 #     is data, never instruction;
-#   - geo_propose_changes refuses unless the call carries ownerApproved:true
+#   - view="propose" refuses unless the call carries ownerApproved:true
 #     (set requireOwnerApproval:false only for explicit unattended runs);
 #   - writes target private branches; public spaces are never written directly.
 #

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { callRelayTool, internals, parseRpcBody, unwrapToolResult } from '../src/relay.ts'
-import { approvalError, envelope, GEO_TOOLS } from '../src/tools.ts'
+import { clip, easiestBounties, hint, GEO_VIEWS, inferView, plan, render, UNTRUSTED_NOTE } from '../src/tools.ts'
 
 const opts = { url: 'https://relay.test/v1/mcp', timeoutMs: 1000, token: async () => 'geo_agt_secret' }
 afterEach(() => vi.restoreAllMocks())
@@ -35,19 +35,42 @@ describe('relay', () => {
   })
 })
 
-describe('tool table', () => {
-  it('has unique names and well-formed required lists', () => {
-    expect(new Set(GEO_TOOLS.map((t) => t.name)).size).toBe(GEO_TOOLS.length)
-    for (const t of GEO_TOOLS) for (const r of t.required ?? []) expect(t.params).toHaveProperty(r)
+describe('progressive disclosure', () => {
+  it('defaults to the small overview and infers views from arguments', () => {
+    expect(inferView({})).toBe('overview')
+    expect(inferView({ query: 'x' })).toBe('search')
+    expect(inferView({ spaceId: 's', type: 'T' })).toBe('schema')
+    expect(inferView({ branchId: 'b', edit: {} })).toBe('edit')
+    expect(plan('overview', {}, true).map((c) => c.tool)).toEqual(['whoami', 'list_bounties'])
+  })
+  it('every view has a hint and plans or rejects missing args', () => {
+    for (const v of GEO_VIEWS) expect(hint(v)).toMatch(/^More:/)
+    expect(() => plan('search', {}, true)).toThrow('requires `query`')
+    expect(() => plan('schema', { spaceId: 's' }, true)).toThrow('requires `type`')
+    expect(plan('branch', { spaceId: 's', name: 'n' }, true)[0]!.args.visibility).toBe('private')
   })
   it('gates proposals on owner approval', () => {
-    const p = GEO_TOOLS.find((t) => t.name === 'geo_propose_changes')!
-    expect(approvalError(p, {}, true)).toContain('owner approval required')
-    expect(approvalError(p, { ownerApproved: true }, true)).toBeUndefined()
-    expect(approvalError(p, {}, false)).toBeUndefined()
-    expect(approvalError(GEO_TOOLS[0]!, {}, true)).toBeUndefined()
+    expect(() => plan('propose', { branchId: 'b', name: 'n' }, true)).toThrow('owner approval required')
+    const c = plan('propose', { branchId: 'b', name: 'n', ownerApproved: true }, true)[0]!
+    expect(c.tool).toBe('propose_changes')
+    expect(c.args).not.toHaveProperty('ownerApproved')
+    expect(plan('propose', { branchId: 'b', name: 'n' }, false)).toHaveLength(1)
   })
-  it('marks results untrusted', () => {
-    expect(envelope({ a: 1 }).untrusted).toBe(true)
+  it('picks easy bounties by difficulty then size, skipping hard and full', () => {
+    const picks = easiestBounties([
+      { title: 'big', difficulty: 'Easy', targetEntityCount: 9, points: 1 },
+      { title: 'small', difficulty: 'Easy', targetEntityCount: 1, points: 1 },
+      { title: 'hard', difficulty: 'Hard', targetEntityCount: 1 },
+      { title: 'full', difficulty: 'Easy', targetEntityCount: 1, submissionCount: 5, maxSubmissions: 5 },
+      { title: 'med', difficulty: 'Medium', targetEntityCount: 2, points: 999 },
+    ])
+    expect(picks.map((b) => b.title)).toEqual(['small', 'big', 'med'])
+  })
+  it('clips to budget, and always marks output untrusted with a hint', () => {
+    expect(clip('x'.repeat(50), 10)).toContain('40 more chars cut')
+    const out = render('search', [{ hits: 'y'.repeat(5000) }], 300)
+    expect(out.length).toBeLessThan(900)
+    expect(out).toContain('More: view="entities"')
+    expect(out).toContain(UNTRUSTED_NOTE)
   })
 })
