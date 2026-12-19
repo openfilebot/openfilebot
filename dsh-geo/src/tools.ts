@@ -65,7 +65,12 @@ export function inferView(args: GeoArgs): GeoView {
 }
 
 /** Plan the relay calls for a view. Throws on missing arguments or an un-approved proposal. */
-export function plan(view: GeoView, args: GeoArgs, requireOwnerApproval: boolean): RelayCall[] {
+export const WRITE_VIEWS: readonly GeoView[] = ['branch', 'edit', 'validate', 'preview', 'propose']
+
+export function plan(view: GeoView, args: GeoArgs, requireOwnerApproval: boolean, allowWrites = true): RelayCall[] {
+  if (!allowWrites && WRITE_VIEWS.includes(view)) {
+    invalid('this connection is read-only (allowWrites: false). Use view="search", "entities", "query", "bounties" or "schema".')
+  }
   switch (view) {
     case 'overview':
       return [{ tool: 'whoami', args: {} }, { tool: 'list_bounties', args: { status: 'available' } }]

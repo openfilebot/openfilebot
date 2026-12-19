@@ -6,6 +6,13 @@ const opts = { url: 'https://relay.test/v1/mcp', timeoutMs: 1000, token: async (
 afterEach(() => vi.restoreAllMocks())
 
 describe('relay', () => {
+  it('refuses write views when allowWrites is false', () => {
+    for (const v of ['branch', 'edit', 'validate', 'preview', 'propose'] as const) {
+      expect(() => plan(v, { spaceId: 's', name: 'n', branchId: 'b', edit: {} }, true, false)).toThrow('read-only')
+    }
+    expect(plan('search', { query: 'q' }, true, false)).toHaveLength(1)
+  })
+
   it('parses JSON and SSE bodies', () => {
     expect(parseRpcBody('{"a":1}', 'application/json')).toEqual({ a: 1 })
     expect(parseRpcBody('event: message\ndata: {"a":2}\n\n', 'text/event-stream')).toEqual({ a: 2 })

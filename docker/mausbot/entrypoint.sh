@@ -79,6 +79,30 @@ EOF
   unset evm_val
   chmod 600 "$creds"
   sync_dsh_credentials_deepseek "$creds"
+  sync_geo_credential "$creds"
+}
+
+# Shared, optional Geo relay key: `/data/keys/geo-agent-token` (0600) or
+# GEO_AGENT_TOKEN_FILE. Only a reference lands in profiles (tokenRef
+# GEO_AGENT_TOKEN); the value goes into each domain's `.credentials.yaml` only.
+# Missing or empty file => skipped (Geo stays unconfigured, nothing breaks).
+sync_geo_credential() {
+  creds="$1"
+  geo_file="${GEO_AGENT_TOKEN_FILE:-/data/keys/geo-agent-token}"
+  [ -f "$creds" ] && [ -s "$geo_file" ] || return 0
+  GEO_TOKEN_FILE="$geo_file" node -e '
+    const fs = require("fs");
+    const path = process.argv[1];
+    const tok = fs.readFileSync(process.env.GEO_TOKEN_FILE, "utf8").trim();
+    if (!/^geo_agt_[A-Za-z0-9_-]+$/.test(tok)) { console.error("entrypoint: geo-agent-token is not a geo_agt_ key; skipped"); process.exit(0); }
+    let text = fs.readFileSync(path, "utf8");
+    const line = `  GEO_AGENT_TOKEN: "${tok}"`;
+    text = /^\s*GEO_AGENT_TOKEN[ \t]*:/m.test(text)
+      ? text.replace(/^\s*GEO_AGENT_TOKEN[ \t]*:.*$/m, line)
+      : text.replace(/^(\s*refs:\s*\n)/m, `$1${line}\n`);
+    fs.writeFileSync(path, text, { mode: 0o600 });
+  ' "$creds"
+  chmod 600 "$creds"
 }
 
 # Ensure `.credentials.yaml` carries DEEPSEEK_API_KEY & LMSTUDIO_API_KEY so

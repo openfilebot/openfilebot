@@ -33,3 +33,11 @@ a small default view, then drill down with `view`. Every result is clipped to
 
 Out of scope here: the RFC 8628 device-flow key minting (a human approval
 step) and x402 USDC top-ups (a payment action); do those in the Geo web app.
+
+## Read-only by default
+
+`allowWrites` defaults to `false`: `branch`, `edit`, `validate`, `preview` and `propose` are refused. Set `allowWrites: true` to contribute; `requireOwnerApproval` still gates `propose`.
+
+## Docker (OpenMausBot image)
+
+Put one shared key in `/data/keys/geo-agent-token` (0600, or point `GEO_AGENT_TOKEN_FILE` at it). On boot the entrypoint writes it into each domain's `.credentials.yaml` as `GEO_AGENT_TOKEN`, which the plugin's `tokenRef` resolves. A missing or empty file is skipped; a value that is not a `geo_agt_` key is rejected.

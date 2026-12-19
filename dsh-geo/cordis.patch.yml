@@ -28,4 +28,5 @@
         # wallet: agent   # dsh-wallet name; its address is the session-key address
         relayUrl: https://relay.geobrowser.io/v1/mcp
         timeoutMs: 30000
+        allowWrites: false   # read-only by default; set true to enable branch/edit/propose
         requireOwnerApproval: true
