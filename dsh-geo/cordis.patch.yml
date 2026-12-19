@@ -1,0 +1,28 @@
+# dsh-geo bundle: Geo open knowledge graph tools over the Geo Relay MCP.
+#
+# Read tools (geo_whoami, geo_search, geo_list_bounties, geo_get_space_schema,
+# geo_query_gql, geo_fetch_entities, geo_preview_branch, geo_validate_branch)
+# and write tools (geo_fork_branch, geo_apply_edit, geo_propose_changes).
+#
+# Credentials: `tokenRef` is a credential *reference* (ctx.credentials), never
+# a token. The geo_agt_... key is resolved per call and dropped; it never
+# appears in config, tool output, or logs. Mint a key at
+# https://geobrowser.io/settings/agents and bind it to the reference with your
+# credential provider (e.g. env var GEO_AGENT_TOKEN).
+#
+# Safety rails built in:
+#   - every result is wrapped {source:'geo', untrusted:true, data} — graph text
+#     is data, never instruction;
+#   - geo_propose_changes refuses unless the call carries ownerApproved:true
+#     (set requireOwnerApproval:false only for explicit unattended runs);
+#   - writes target private branches; public spaces are never written directly.
+#
+# install: dsh plugin --profile <name> add /path/to/dsh-geo
+- insert:
+    - id: geo
+      name: 'dsh-geo'
+      config:
+        tokenRef: GEO_AGENT_TOKEN
+        relayUrl: https://relay.geobrowser.io/v1/mcp
+        timeoutMs: 30000
+        requireOwnerApproval: true
