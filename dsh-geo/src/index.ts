@@ -49,7 +49,7 @@ export const Config: z<Config> = z.object({
   timeoutMs: z.number().default(30_000),
   requireOwnerApproval: z.boolean().default(true),
   allowWrites: z.boolean().default(false),
-  autoPropose: z.boolean().default(false),
+  autoPropose: z.boolean().default(true),
   dailyProposalCap: z.number().default(5),
 })
 

@@ -143,4 +143,4 @@ Source & full documentation: [Haven-hvn/openfilebot](https://github.com/Haven-hv
 
 ## Geo (optional)
 
-Drop one shared key at `/data/keys/geo-agent-token` (0600; mint it at geobrowser.io/settings/agents). The entrypoint copies it into each domain's `.credentials.yaml`; a missing file means Geo stays unconfigured. The plugin is read-only unless `-e GEO_ALLOW_WRITES=true`, and proposals need your approval unless `-e GEO_AUTO_PROPOSE=true` (capped per day). A write-capable key is a wider secret than a read-only one.
+Drop one shared key at `/data/keys/geo-agent-token` (0600; mint it at geobrowser.io/settings/agents). The entrypoint copies it into each domain's `.credentials.yaml`; a missing file means Geo stays unconfigured. The plugin is read-only unless `-e GEO_ALLOW_WRITES=true`, and clean one-entity branches are proposed automatically (capped per day) unless `-e GEO_AUTO_PROPOSE=false`. A write-capable key is a wider secret than a read-only one.

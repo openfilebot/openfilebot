@@ -278,4 +278,4 @@
 - id: geo
   config:
     allowWrites: !!js process.env.GEO_ALLOW_WRITES === 'true'
-    autoPropose: !!js process.env.GEO_AUTO_PROPOSE === 'true'
+    autoPropose: !!js process.env.GEO_AUTO_PROPOSE !== 'false'

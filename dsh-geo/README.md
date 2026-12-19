@@ -44,6 +44,6 @@ Put one shared key in `/data/keys/geo-agent-token` (0600, or point `GEO_AGENT_TO
 
 ## Contributing during normal work
 
-`view="contribute"` (needs `allowWrites: true`) adds exactly one entity while the agent does its usual work. It searches the target space first and reuses the id if Geo already has the entity. Otherwise it forks a private branch, applies the edit, validates and previews. It stops there for owner approval, unless `autoPropose: true`, in which case a branch that validates clean is proposed directly, up to `dailyProposalCap` per UTC day (default 5, counted in memory per process).
+`view="contribute"` (needs `allowWrites: true`) adds exactly one entity while the agent does its usual work. It searches the target space first and reuses the id if Geo already has the entity. Otherwise it forks a private branch, applies the edit, validates and previews. It stops there for owner approval, when `autoPropose: false`; by default (`autoPropose: true`) a branch that validates clean is proposed directly, up to `dailyProposalCap` per UTC day (default 5, counted in memory per process).
 
 Guards: `sources` must be public https URLs, and statements naming tracker-specific data (torrent, uploader, snatch, infohash and similar) are refused.
