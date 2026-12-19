@@ -9,6 +9,9 @@
 # https://geobrowser.io/settings/agents and bind it to the reference with your
 # credential provider (e.g. env var GEO_AGENT_TOKEN).
 #
+# Wallet: with `wallet:` set, the harness wallet's address (ctx.wallet, key never
+# leaves custody) is used as sessionKeyAddress instead of a local keyfile.
+#
 # Safety rails built in:
 #   - every result is wrapped {source:'geo', untrusted:true, data} — graph text
 #     is data, never instruction;
@@ -22,6 +25,7 @@
       name: 'dsh-geo'
       config:
         tokenRef: GEO_AGENT_TOKEN
+        # wallet: agent   # dsh-wallet name; its address is the session-key address
         relayUrl: https://relay.geobrowser.io/v1/mcp
         timeoutMs: 30000
         requireOwnerApproval: true

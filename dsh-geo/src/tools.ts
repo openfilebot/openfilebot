@@ -148,10 +148,11 @@ export function hint(view: GeoView): string {
 export function render(view: GeoView, results: unknown[], maxChars: number): string {
   let body: string
   if (view === 'overview') {
-    const [who, bounties] = results
+    const [who, bounties, wallet] = results
+    const addr = (wallet as { sessionKeyAddress?: string | null } | undefined)?.sessionKeyAddress
     const picks = easiestBounties(bounties).map((b, i) =>
       `${i + 1}. ${b.title ?? b.id ?? 'bounty'} (${b.points ?? '?'} pts, ${b.difficulty ?? '?'}, ${b.targetEntityCount ?? '?'} targets)`)
-    body = [`Connected: ${json(who)}`, '', picks.length ? `Easy bounties to start:\n${picks.join('\n')}` : 'No open Easy/Medium bounties right now.'].join('\n')
+    body = [`Connected: ${json(who)}`, addr ? `Agent wallet (session-key address for on-chain publishing): ${addr}` : 'Agent wallet: not configured (set `wallet:` to register the harness wallet as the session key).', '', picks.length ? `Easy bounties to start:\n${picks.join('\n')}` : 'No open Easy/Medium bounties right now.'].join('\n')
   } else if (view === 'bounties') {
     const rows = easiestBounties(results[0], 12)
     body = rows.length

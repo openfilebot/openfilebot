@@ -22,19 +22,24 @@ export * from './relay.ts'
 export * from './tools.ts'
 
 export const name = 'geo'
-export const inject = ['tools', 'credentials'] as const
+// `wallet` is optional: with it, the agent's own address is the Geo session-key
+// address; without it the plugin still works on the bearer token alone.
+export const inject = { required: ['tools', 'credentials'], optional: ['wallet'] } as const
 
 export interface Config {
   /** Credential reference naming the geo_agt_... key. Never the key itself. */
   readonly tokenRef: string
   readonly relayUrl?: string
   readonly timeoutMs?: number
-  /** When true (default), geo_propose_changes needs ownerApproved:true. */
+  /** Wallet name (dsh-wallet). Its address is the session-key address for on-chain publishing; no key leaves the wallet. */
+  readonly wallet?: string
+  /** When true (default), view="propose" needs ownerApproved:true. */
   readonly requireOwnerApproval?: boolean
 }
 
 export const Config: z<Config> = z.object({
   tokenRef: z.string().required(),
+  wallet: z.string(),
   relayUrl: z.string().default('https://relay.geobrowser.io/v1/mcp'),
   timeoutMs: z.number().default(30_000),
   requireOwnerApproval: z.boolean().default(true),
@@ -51,6 +56,12 @@ export function apply(ctx: Context, config: Config): void {
       }
       return resolved.value as string
     },
+  }
+  /** The harness wallet's address, or undefined when no wallet is configured/mounted. Never signs, never exposes key material. */
+  const agentAddress = async (): Promise<string | undefined> => {
+    const w = (ctx as any).wallet
+    if (config.wallet === undefined || typeof w?.address !== 'function') return undefined
+    return w.address(config.wallet) as Promise<string>
   }
   const requireApproval = config.requireOwnerApproval ?? true
 
@@ -98,6 +109,7 @@ export function apply(ctx: Context, config: Config): void {
       const calls = plan(view, a, requireApproval)
       const results: unknown[] = []
       for (const c of calls) results.push(await callRelayTool(relay, c.tool, c.args))
+      if (view === 'overview') results.push({ sessionKeyAddress: (await agentAddress()) ?? null })
       const max = Math.min(Math.max(a.maxChars ?? DEFAULT_MAX_CHARS, 200), MAX_CHARS_CEILING)
       return { view, text: render(view, results, max) }
     },

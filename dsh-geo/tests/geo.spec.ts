@@ -49,6 +49,11 @@ describe('progressive disclosure', () => {
     expect(() => plan('schema', { spaceId: 's' }, true)).toThrow('requires `type`')
     expect(plan('branch', { spaceId: 's', name: 'n' }, true)[0]!.args.visibility).toBe('private')
   })
+  it('overview shows the harness wallet address, or says none is configured', () => {
+    const bounties = [{ title: 't', difficulty: 'Easy', targetEntityCount: 1, points: 5 }]
+    expect(render('overview', [{ ok: 1 }, bounties, { sessionKeyAddress: '0xabc' }], 2000)).toContain('0xabc')
+    expect(render('overview', [{ ok: 1 }, bounties, { sessionKeyAddress: null }], 2000)).toContain('not configured')
+  })
   it('gates proposals on owner approval', () => {
     expect(() => plan('propose', { branchId: 'b', name: 'n' }, true)).toThrow('owner approval required')
     const c = plan('propose', { branchId: 'b', name: 'n', ownerApproved: true }, true)[0]!
