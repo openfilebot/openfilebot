@@ -270,3 +270,12 @@
 - id: session-log-deepseek
   config:
     enabled: false
+
+# ── Geo knowledge graph (dsh-geo, mounted in every acp-<domain> profile) ──
+# The geo_agt_ key is never here: tokenRef GEO_AGENT_TOKEN resolves from the
+# domain's `.credentials.yaml`, written by the entrypoint from
+# /data/keys/geo-agent-token. Read-only unless GEO_ALLOW_WRITES=true.
+- id: geo
+  config:
+    allowWrites: !!js process.env.GEO_ALLOW_WRITES === 'true'
+    autoPropose: !!js process.env.GEO_AUTO_PROPOSE === 'true'
