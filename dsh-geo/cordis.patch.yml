@@ -29,4 +29,6 @@
         relayUrl: https://relay.geobrowser.io/v1/mcp
         timeoutMs: 30000
         allowWrites: false   # read-only by default; set true to enable branch/edit/propose
+        autoPropose: false   # true: view="contribute" proposes clean one-entity branches itself
+        dailyProposalCap: 5
         requireOwnerApproval: true

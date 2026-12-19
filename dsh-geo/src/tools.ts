@@ -12,7 +12,7 @@
 
 export const GEO_VIEWS = [
   'overview', 'search', 'entities', 'query', 'bounties', 'schema',
-  'branch', 'edit', 'validate', 'preview', 'propose',
+  'branch', 'edit', 'validate', 'preview', 'propose', 'contribute',
 ] as const
 export type GeoView = (typeof GEO_VIEWS)[number]
 
@@ -38,6 +38,12 @@ export interface GeoArgs {
   agent?: string
   model?: string
   ownerApproved?: boolean
+  /** contribute: Geo type name, e.g. "Musical Artist". */
+  entityType?: string
+  /** contribute: geo-graph-edit/v1 statements for the one entity. */
+  statements?: Array<Record<string, unknown>>
+  /** contribute: public https URLs backing the claims. Required. */
+  sources?: string[]
   maxChars?: number
 }
 
@@ -64,8 +70,85 @@ export function inferView(args: GeoArgs): GeoView {
   return 'overview'
 }
 
+/** Property names that must never leave the private tracker for a public graph. */
+export const FORBIDDEN_PROPERTY = /torrent|infohash|info_hash|uploader|snatch|seeder|leecher|tracker|passkey|ratio|permalink|freeleech|torrentid|groupid/i
+
+/** Privacy and evidence checks for one opportunistic contribution. Throws on violation. */
+export function checkContribution(args: GeoArgs): void {
+  const sources = args.sources ?? []
+  if (!sources.length || !sources.every((u) => /^https:\/\/[^\s]+$/.test(u))) {
+    invalid('contribute requires `sources`: public https URLs backing the claims (MusicBrainz, Discogs, ...). A private tracker is not a source.')
+  }
+  for (const st of args.statements ?? []) {
+    const prop = String((st as any).property ?? '')
+    const val = String((st as any).value ?? '')
+    if (FORBIDDEN_PROPERTY.test(prop) || FORBIDDEN_PROPERTY.test(val)) {
+      invalid(`contribute refuses tracker-specific data (property "${prop}"). Send only generic facts.`)
+    }
+  }
+}
+
+/** Find an existing entity whose name equals `name` (case-insensitive) in a search result. */
+export function findExisting(data: unknown, name: string): string | undefined {
+  const want = name.trim().toLowerCase()
+  let found: string | undefined
+  const walk = (v: unknown): void => {
+    if (found !== undefined || v === null || typeof v !== 'object') return
+    const o = v as Record<string, unknown>
+    const id = o.entityId ?? o.id
+    const n = o.name ?? o.title
+    if (typeof id === 'string' && /^[0-9a-f]{32}$/.test(id) && typeof n === 'string' && n.trim().toLowerCase() === want) { found = id; return }
+    for (const c of Object.values(o)) walk(c)
+  }
+  walk(data)
+  return found
+}
+
+/** Pull the first string value stored under `key` anywhere in a result. */
+export function pick(data: unknown, key: string): string | undefined {
+  let out: string | undefined
+  const walk = (v: unknown): void => {
+    if (out !== undefined || v === null || typeof v !== 'object') return
+    for (const [k, c] of Object.entries(v as Record<string, unknown>)) {
+      if (k === key && typeof c === 'string') { out = c; return }
+      walk(c)
+    }
+  }
+  walk(data)
+  return out
+}
+
+/** True when a validate_branch result says the branch can be proposed. */
+export function isReady(data: unknown): boolean {
+  let ready = false
+  const walk = (v: unknown): void => {
+    if (v === null || typeof v !== 'object') return
+    for (const [k, c] of Object.entries(v as Record<string, unknown>)) {
+      if (k === 'readyToPropose' && c === true) ready = true
+      walk(c)
+    }
+  }
+  walk(data)
+  return ready
+}
+
+/** The geo-graph-edit/v1 document for one new entity. */
+export function buildEdit(args: GeoArgs): Record<string, unknown> {
+  return {
+    format: 'geo-graph-edit/v1',
+    entities: {
+      $item: {
+        types: [args.entityType],
+        name: args.name,
+        ...(args.description ? { description: args.description } : {}),
+        statements: args.statements ?? [],
+      },
+    },
+  }
+}
+
 /** Plan the relay calls for a view. Throws on missing arguments or an un-approved proposal. */
-export const WRITE_VIEWS: readonly GeoView[] = ['branch', 'edit', 'validate', 'preview', 'propose']
+export const WRITE_VIEWS: readonly GeoView[] = ['branch', 'edit', 'validate', 'preview', 'propose', 'contribute']
 
 export function plan(view: GeoView, args: GeoArgs, requireOwnerApproval: boolean, allowWrites = true): RelayCall[] {
   if (!allowWrites && WRITE_VIEWS.includes(view)) {
@@ -100,6 +183,10 @@ export function plan(view: GeoView, args: GeoArgs, requireOwnerApproval: boolean
     case 'preview':
       need(args, 'branchId')
       return [{ tool: 'preview_branch', args: { branchId: args.branchId } }]
+    case 'contribute':
+      need(args, 'spaceId', 'name', 'entityType')
+      checkContribution(args)
+      return [{ tool: 'search', args: { query: args.name, spaceIds: [args.spaceId] } }]
     case 'propose': {
       need(args, 'branchId', 'name')
       if (requireOwnerApproval && args.ownerApproved !== true) {
@@ -145,6 +232,7 @@ export function hint(view: GeoView): string {
     case 'edit': return 'More: statement op defaults to "set" and REPLACES all values of a property; use op:"add" to append; removing one value needs remove:true WITH statementId (without it every value is wiped). Next: view="validate".'
     case 'validate': return 'More: fix every error until readyToPropose is true, then view="preview".'
     case 'preview': return 'More: summarize this to the owner and END THE TURN. After explicit approval, view="propose" with ownerApproved:true.'
+    case 'contribute': return 'More: if a preview is shown, summarize it to the owner and view="propose" with ownerApproved:true after approval; otherwise reuse the reported entity id.'
     case 'propose': return 'More: poll review via the submission link; if changes were requested, patch the flagged claims on the same branch (view="edit") and propose again (updates in place).'
   }
 }

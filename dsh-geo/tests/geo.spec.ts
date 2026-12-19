@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { callRelayTool, internals, parseRpcBody, unwrapToolResult } from '../src/relay.ts'
-import { clip, easiestBounties, hint, GEO_VIEWS, inferView, plan, render, UNTRUSTED_NOTE } from '../src/tools.ts'
+import { buildEdit, clip, easiestBounties, findExisting, hint, GEO_VIEWS, inferView, isReady, pick, plan, render, UNTRUSTED_NOTE } from '../src/tools.ts'
 
 const opts = { url: 'https://relay.test/v1/mcp', timeoutMs: 1000, token: async () => 'geo_agt_secret' }
 afterEach(() => vi.restoreAllMocks())
@@ -84,5 +84,27 @@ describe('progressive disclosure', () => {
     expect(out.length).toBeLessThan(900)
     expect(out).toContain('More: view="entities"')
     expect(out).toContain(UNTRUSTED_NOTE)
+  })
+
+  it('contribute: needs public sources and refuses tracker data', () => {
+    const base = { spaceId: 's', name: 'Aphex Twin', entityType: 'Musical Artist' }
+    expect(() => plan('contribute', base, true)).toThrow('sources')
+    expect(() => plan('contribute', { ...base, sources: ['http://x'] }, true)).toThrow('sources')
+    expect(() => plan('contribute', { ...base, sources: ['https://musicbrainz.org/artist/1'], statements: [{ property: 'Torrent Group ID', value: '1' }] }, true)).toThrow('tracker-specific')
+    const c = plan('contribute', { ...base, sources: ['https://musicbrainz.org/artist/1'], statements: [{ property: 'Genre', target: 'g' }] }, true)
+    expect(c[0]!.tool).toBe('search')
+    expect(() => plan('contribute', { ...base, sources: ['https://a.b'] }, true, false)).toThrow('read-only')
+  })
+
+  it('contribute helpers: reuse, ids, readiness, edit doc', () => {
+    const id = 'a'.repeat(32)
+    expect(findExisting({ results: [{ entityId: id, name: 'aphex twin' }] }, 'Aphex Twin')).toBe(id)
+    expect(findExisting({ results: [{ entityId: id, name: 'Other' }] }, 'Aphex Twin')).toBeUndefined()
+    expect(pick({ branch: { branchId: 'b1' } }, 'branchId')).toBe('b1')
+    expect(isReady({ validation: { readyToPropose: true } })).toBe(true)
+    expect(isReady({ readyToPropose: false })).toBe(false)
+    const e = buildEdit({ name: 'X', entityType: 'Musical Artist', statements: [] }) as any
+    expect(e.format).toBe('geo-graph-edit/v1')
+    expect(e.entities.$item.types).toEqual(['Musical Artist'])
   })
 })
