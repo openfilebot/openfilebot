@@ -25,8 +25,8 @@ jobs:
           # docker/Dockerfile — keep them in sync).
           cd ..
           git init -q haven-aol && cd haven-aol \
-            && git remote add origin https://github.com/Haven-hvn/haven-aol.git \
-            && git fetch -q --depth 1 origin 75d89003c930ba62a140d8e87385e57f0109bf70 \
+            && git remote add origin https://github.com/openfilebot/haven-aol.git \
+            && git fetch -q --depth 1 origin 0bce3fcb172b40dafa87fe800a66c19d8c64fdd8 \
             && git checkout -q FETCH_HEAD && cd ..
           git clone -q --depth 1 --branch main https://github.com/openfilebot/dsh-arr.git dsh-arr
           # dsh-bankr-launch's @bankr/launch-sdk comes from npm (pinned

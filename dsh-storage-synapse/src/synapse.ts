@@ -134,6 +134,10 @@ export interface PieceLedgerEntry {
   pieceCid: string
   providerId?: string | undefined
   storedAt: string
+  /** `fbl-v1` when the root is an FBL tree: `pieceCid` is then the manifest piece. */
+  layout?: string | undefined
+  /** FBL only: ordered leaf PieceCIDs (checkPin verifies them all). */
+  leafPieces?: string[] | undefined
 }
 
 export const PIECE_LEDGER_VERSION = 1
@@ -365,7 +369,7 @@ export class FilecoinBackend {
     try {
       const { readFile } = await import('node:fs/promises')
       const raw = JSON.parse(await readFile(this.opts.pieceLedgerPath, 'utf8')) as {
-        version?: unknown; pieces?: Record<string, { pieceCid?: unknown; providerId?: unknown; storedAt?: unknown }>
+        version?: unknown; pieces?: Record<string, { pieceCid?: unknown; providerId?: unknown; storedAt?: unknown; layout?: unknown; leafPieces?: unknown }>
       }
       if (raw?.version !== PIECE_LEDGER_VERSION || typeof raw?.pieces !== 'object' || raw.pieces === null) return
       const { tryFrom: tryPieceFrom } = await import('@filoz/synapse-core/piece')
@@ -379,6 +383,9 @@ export class FilecoinBackend {
             pieceCid: piece.toString(),
             providerId: typeof entry.providerId === 'string' ? entry.providerId : undefined,
             storedAt: typeof entry.storedAt === 'string' ? entry.storedAt : new Date(0).toISOString(),
+            ...(entry.layout === 'fbl-v1' && Array.isArray(entry.leafPieces) && entry.leafPieces.every((x: unknown) => typeof x === 'string')
+              ? { layout: 'fbl-v1', leafPieces: entry.leafPieces as string[] }
+              : {}),
           })
         }
       }
@@ -875,13 +882,7 @@ export class FilecoinBackend {
   }
 
   async store(input: StoreInput, opts?: StoreOptions): Promise<{ cid: Cid; pieceCid?: string | undefined }> {
-    const {
-      buildSingleBlockCarPrefix,
-      createSingleBlockCarBytesStream,
-      createSingleBlockCarFileStream,
-      hashFileSha256,
-      SINGLE_BLOCK_STREAM_THRESHOLD,
-    } = await import('./singleBlockCar.ts')
+    const { hashFileSha256 } = await import('./singleBlockCar.ts')
     const isFile = !(input instanceof Uint8Array)
     let dataLength: number
     let digest: Uint8Array
@@ -906,14 +907,65 @@ export class FilecoinBackend {
       }
     }
 
-    const synapse = await this.ensureSynapse()
-    console.log(`[synapse] synapse ready`)
-    const { executeUpload } = await import('filecoin-pin/core/upload')
-    const { CID } = await import('multiformats/cid')
-    // Single-block CAR at every size (see ./singleBlockCar.ts): chunked
-    // UnixFS roots fail readers' root check, one raw block always strips.
-    // File inputs and large buffers stream prefix + payload chunks so the full
-    // CAR never materializes in the Node heap.
+    // Files that cannot fit one piece are laid out as an FBL tree under one
+    // root CID (see ./fbl.ts). Same return shape, so callers never notice.
+    const fbl = await import('./fbl.ts')
+    if (fbl.fblRequired(dataLength + 128)) {
+      return await this.storeFbl(input, dataLength, opts)
+    }
+    return await this.storeSingle(input, digest, dataLength, opts)
+  }
+
+  /** FBL multi-piece store: leaves as normal pieces, then one manifest piece. */
+  private async storeFbl(
+    input: StoreInput,
+    dataLength: number,
+    opts?: StoreOptions,
+  ): Promise<{ cid: Cid; pieceCid?: string | undefined }> {
+    const fbl = await import('./fbl.ts')
+    const source = input instanceof Uint8Array
+      ? fbl.leafSourceForBytes(input)
+      : await fbl.leafSourceForFile(input.path, dataLength)
+    console.log(`[synapse] FBL layout: ${dataLength} bytes -> ${source.count} leaf pieces + manifest`)
+    // One funding preflight for the whole file before any bytes move.
+    await this.preflightUploadFunding(await this.ensureSynapse(), dataLength)
+    const { createHash } = await import('node:crypto')
+    const res = await fbl.storeAsFbl(source, {
+      storeLeaf: async bytes => await this.storeSingle(
+        bytes, new Uint8Array(createHash('sha256').update(bytes).digest()), bytes.length, { signal: opts?.signal }),
+      storeManifest: async (car, rootCidStr) => {
+        const { CID } = await import('multiformats/cid')
+        const stored = await this.uploadCar(
+          () => car, car.length, rootCidStr, { ...(opts?.signal ? { signal: opts.signal } : {}) }, CID.parse(rootCidStr))
+        return { pieceCid: stored.pieceCid }
+      },
+    })
+    await this.ensureLedger()
+    const prior = this.pieces.get(res.cid)
+    this.pieces.set(res.cid, {
+      pieceCid: res.pieceCid,
+      providerId: prior?.providerId,
+      storedAt: new Date().toISOString(),
+      layout: fbl.FBL_LAYOUT_ID,
+      leafPieces: res.leafPieces,
+    })
+    await this.persistLedger()
+    return { cid: res.cid, pieceCid: res.pieceCid }
+  }
+
+  private async storeSingle(
+    input: StoreInput,
+    digest: Uint8Array,
+    dataLength: number,
+    opts?: StoreOptions,
+  ): Promise<{ cid: Cid; pieceCid?: string | undefined }> {
+    const {
+      buildSingleBlockCarPrefix,
+      createSingleBlockCarBytesStream,
+      createSingleBlockCarFileStream,
+      SINGLE_BLOCK_STREAM_THRESHOLD,
+    } = await import('./singleBlockCar.ts')
+    const isFile = !(input instanceof Uint8Array)
     const { prefix, rootCid: rootCidStr, carByteLength } = buildSingleBlockCarPrefix(digest, dataLength)
     const useStream = isFile || dataLength > SINGLE_BLOCK_STREAM_THRESHOLD
     let materializedCar: Uint8Array | undefined
@@ -922,21 +974,33 @@ export class FilecoinBackend {
       materializedCar.set(prefix, 0)
       materializedCar.set(input as Uint8Array, prefix.length)
     }
+    console.log(`[synapse] CAR prepared rootCid=${rootCidStr} carBytes=${carByteLength} streaming=${useStream}`)
     const openCarData = (): Uint8Array | ReadableStream<Uint8Array> => {
       if (isFile) {
-        return createSingleBlockCarFileStream(input.path, prefix, { expectedDataLength: dataLength })
+        return createSingleBlockCarFileStream((input as { path: string }).path, prefix, { expectedDataLength: dataLength })
       }
-      if (useStream) {
-        return createSingleBlockCarBytesStream(input as Uint8Array, prefix)
-      }
+      if (useStream) return createSingleBlockCarBytesStream(input as Uint8Array, prefix)
       return materializedCar!
     }
-    console.log(`[synapse] CAR prepared rootCid=${rootCidStr} carBytes=${carByteLength} streaming=${useStream}`)
+    return await this.uploadCar(openCarData, carByteLength, rootCidStr, opts)
+  }
+
+  /** Upload one prepared CAR (any root) as one piece and record root→piece. */
+  private async uploadCar(
+    openCarData: () => Uint8Array | ReadableStream<Uint8Array>,
+    carByteLength: number,
+    rootCidStr: string,
+    opts?: { onProgress?: ((event: unknown) => void) | undefined; signal?: AbortSignal | undefined },
+    parsedRoot?: unknown,
+  ): Promise<{ cid: Cid; pieceCid?: string | undefined }> {
+    const synapse = await this.ensureSynapse()
+    const { executeUpload } = await import('filecoin-pin/core/upload')
+    const { CID } = await import('multiformats/cid')
     // Preflight gas, Warm Storage allowances, and Filecoin Pay capacity BEFORE
     // streaming bytes to any storage provider (auto-funding from wallet USDFC
     // by default within maxAutoFundUsdfc).
     await this.preflightUploadFunding(synapse, carByteLength)
-    const rootCid: any = CID.parse(rootCidStr)
+    const rootCid: any = parsedRoot ?? CID.parse(rootCidStr)
     const log = (lvl: string, ...a: any[]) => { try { console.log(`[synapse:${lvl}]`, ...a) } catch {} }
     const logger: any = { debug: (...a: any[]) => log('debug', ...a), info: (...a: any[]) => log('info', ...a), warn: (...a: any[]) => log('warn', ...a), error: (...a: any[]) => log('error', ...a) }
     const baseOpts: any = {
@@ -1030,11 +1094,22 @@ export class FilecoinBackend {
 
   async retrieve(cid: Cid, signal?: AbortSignal): Promise<Uint8Array> {
     const synapse: any = await this.ensureSynapse()
-    if (typeof synapse.download === 'function') {
-      const out: Uint8Array = await synapse.download(cid, { signal } as any)
-      return out
+    if (typeof synapse.download !== 'function') {
+      throw new Error(`dsh-storage-synapse: retrieve(${cid}) not yet wired for filecoin backend without synapse.download`)
     }
-    throw new Error(`dsh-storage-synapse: retrieve(${cid}) not yet wired for filecoin backend without synapse.download`)
+    const download = async (id: string): Promise<Uint8Array> => await synapse.download(id, { signal } as any)
+    const fbl = await import('./fbl.ts')
+    await this.ensureLedger()
+    // An FBL file answers to its root CID (ledger) or to its manifest piece
+    // (what gated records carry); both rejoin transparently.
+    const known = this.pieces.get(cid)
+    const manifestId = known?.layout === fbl.FBL_LAYOUT_ID ? known.pieceCid : cid
+    const out: Uint8Array = await download(manifestId)
+    const manifest = (manifestId === cid && known?.layout !== fbl.FBL_LAYOUT_ID && !fbl.looksLikeManifestCandidate(cid))
+      ? null
+      : fbl.readManifest(out)
+    if (manifest === null) return out
+    return await fbl.retrieveFbl(manifest, download)
   }
 
   /**
@@ -1053,15 +1128,28 @@ export class FilecoinBackend {
       if (!entry) return notPinned
       const { findPiece } = await import('@filoz/synapse-core/sp')
       const { from: pieceFrom } = await import('@filoz/synapse-core/piece')
-      const piece = pieceFrom(entry.pieceCid)
-      for (const serviceURL of await this.providerUrls(entry.providerId)) {
-        try {
-          await findPiece({ serviceURL, pieceCid: piece, timeout: 15000 })
-          console.log(`[synapse] checkPin ${cid} pinned (piece ${entry.pieceCid} on ${serviceURL})`)
-          return { cid, provider: 'filecoin', expiresAt: 0, redundancy: 1, pieceCid: entry.pieceCid }
-        } catch {
-          // This provider doesn't hold it — try the next.
+      const urls = await this.providerUrls(entry.providerId)
+      const live = async (pieceCid: string): Promise<boolean> => {
+        const piece = pieceFrom(pieceCid)
+        for (const serviceURL of urls) {
+          try {
+            await findPiece({ serviceURL, pieceCid: piece, timeout: 15000 })
+            return true
+          } catch {
+            // This provider doesn't hold it — try the next.
+          }
         }
+        return false
+      }
+      // An FBL file is pinned only when its manifest AND every leaf are live.
+      const required = [entry.pieceCid, ...(entry.layout === 'fbl-v1' ? entry.leafPieces ?? [] : [])]
+      let allLive = true
+      for (const pieceCid of required) {
+        if (!(await live(pieceCid))) { allLive = false; break }
+      }
+      if (allLive) {
+        console.log(`[synapse] checkPin ${cid} pinned (piece ${entry.pieceCid}, ${required.length} piece(s))`)
+        return { cid, provider: 'filecoin', expiresAt: 0, redundancy: 1, pieceCid: entry.pieceCid }
       }
     } catch (e: any) {
       console.log(`[synapse] checkPin ${cid} unreadable (${e?.message ?? e}) — reporting not pinned`)

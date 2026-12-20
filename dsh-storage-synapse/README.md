@@ -80,7 +80,27 @@ dsh plugin --profile <name> add /path/to/dsh-wallet /path/to/dsh-wallet-ethereum
 
 ## Piece shape (readers only play single-block)
 
-Every store packs the bytes as a single-raw-block CARv1 (whole file = one
-`0x55` block under a tag-42 header root) at every size — a port of
+Every store under the per-piece cap packs the bytes as a single-raw-block
+CARv1 (whole file = one `0x55` block under a tag-42 header root) — a port of
 haven-cli's single-block builder without its 32 MiB ceiling. Root CIDs are
 raw-codec (`bafkrei…`), never dag-pb; gated records address the CommP piece.
+
+## Files larger than one piece (FBL) — transparent
+
+The Synapse per-piece hard limit is ~1 GiB. Above it, `store` lays the file
+out as an IPLD Flexible Byte Layout tree (haven-aol `fbl`, same wire format as
+haven-cli): 8,323,072-byte leaves, each its own single-block piece, plus one
+manifest piece (a CARv1 rooted at the FBL root holding the tree and a
+leaf→piece index). **Callers and agents see nothing different**:
+
+- `store` / `synapse_pin` still return `{ cid, pieceCid }` — `cid` is the FBL
+  root (`bafyrei…`, usable as an Arkiv `fcid`), `pieceCid` is the manifest
+  piece (what a gated record's `piece` carries). No new tool, argument, or
+  Arkiv field.
+- `retrieve` (and so `aol_decrypt {cid}`) accepts the root CID or the manifest
+  piece, rejoins the leaves, and verifies each by SHA-256 against its CID.
+- `synapse_pin_status` reports pinned only when the manifest **and every leaf**
+  are live. Funding is preflighted once for the whole file.
+
+Declared FBL lengths are never trusted for quota, billing, or allocation.
+Files under the cap keep byte-identical CIDs and pieces.

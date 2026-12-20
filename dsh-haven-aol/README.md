@@ -61,7 +61,7 @@ Without a wired `signDigest` (default OWS path), the `signGate` seam stays **uns
     keyStorePath: /data/haven-aol/keys.json  # optional; unset = memory-only
 ```
 
-`inject = ['wallet', 'tools']`. `ctx.synapse` is best-effort via `ctx.get()` — `aol_decrypt {cid}` needs `dsh-storage-synapse` mounted, otherwise pass `path`.
+`inject = ['wallet', 'tools']`. `ctx.synapse` is best-effort via `ctx.get()` — `aol_decrypt {cid}` needs `dsh-storage-synapse` mounted, otherwise pass `path`. Files stored across multiple pieces (FBL, see dsh-storage-synapse) rejoin inside `synapse.retrieve`; nothing changes for this plugin or the agent.
 
 ## Deferred (deliberately absent)
 

@@ -176,12 +176,12 @@ COPY dsh-tool-stepmania/ /opt/stack/dsh-tool-stepmania/
 # Pinned sibling SDK sources (keep in sync with docker/Dockerfile and ci.yml).
 # Download the pinned commit tarball via curl with retries instead of `git fetch`
 # (git has a 300s connect timeout with no retries on transient GitHub SSL timeouts).
-ARG HAVEN_AOL_REF=75d89003c930ba62a140d8e87385e57f0109bf70
+ARG HAVEN_AOL_REF=0bce3fcb172b40dafa87fe800a66c19d8c64fdd8
 RUN mkdir -p /opt/haven-aol \
     && curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors \
          --connect-timeout 30 --max-time 120 \
          -o /tmp/haven-aol.tar.gz \
-         "https://codeload.github.com/Haven-hvn/haven-aol/tar.gz/${HAVEN_AOL_REF}" \
+         "https://codeload.github.com/openfilebot/haven-aol/tar.gz/${HAVEN_AOL_REF}" \
     && tar -xzf /tmp/haven-aol.tar.gz -C /opt/haven-aol --strip-components=1 \
     && rm -f /tmp/haven-aol.tar.gz \
     && cd /opt/haven-aol/packages/typescript && npm ci --no-audit --no-fund --ignore-scripts \

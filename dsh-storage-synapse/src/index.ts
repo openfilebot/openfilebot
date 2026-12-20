@@ -693,7 +693,7 @@ export function apply(ctx: Context, config: Config): void {
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'synapse_pin',
     description: 'Persist content on Filecoin Onchain Cloud (Warm Storage) and pin it. '
-      + 'Give a local file path to upload and pin it (returns root CID and CommP pieceCid), or an existing CID to verify/renew it. '
+      + 'Give a local file path to upload and pin it (returns root CID and CommP pieceCid), or an existing CID to verify/renew it. File size does not matter. '
       + 'Storage is paid in USDFC deposited in Filecoin Pay (not native FIL gas). When autoFund is enabled (default), '
       + 'missing Warm Storage approval and deposit shortfalls are automatically funded from wallet USDFC before uploading.',
     parameters: {

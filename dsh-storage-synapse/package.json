@@ -43,6 +43,7 @@
     "@filoz/synapse-sdk": "3.3.2",
     "@filoz/synapse-core": "0.13.5",
     "ethers": "6.17.0",
+    "haven-aol": "file:../../haven-aol/packages/typescript",
     "multiformats": "14.0.8",
     "viem": "2.58.14"
   },
