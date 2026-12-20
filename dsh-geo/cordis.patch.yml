@@ -1,23 +1,25 @@
-# dsh-geo bundle: Geo open knowledge graph tools over the Geo Relay MCP.
+# dsh-geo bundle: Geo open knowledge graph over @geoprotocol/geo-sdk (v1 Relay + geo-edit/v1).
 #
-# One progressive-disclosure tool, geo_graph: view = overview (default) | search |
-# entities | query | bounties | schema | branch | edit | validate | preview | propose.
+# Provides `ctx.geo` (GeoClient) plus one progressive-disclosure tool, `geo_graph`:
+#   view = overview (default) | spaces | topics | search | entities | query |
+#          bounties | schema | proposals | branch | edit | validate | preview |
+#          propose | contribute.
 #
-# Credentials: `tokenRef` is a credential *reference* (ctx.credentials), never
-# a token. The geo_agt_... key is resolved per call and dropped; it never
-# appears in config, tool output, or logs. Mint a key at
-# https://geobrowser.io/settings/agents and bind it to the reference with your
-# credential provider (e.g. env var GEO_AGENT_TOKEN).
+# Credentials: public reads work anonymously out of the box. `tokenRef` is a
+# credential *reference* (ctx.credentials), never a raw token; when bound to a
+# `geo_agt_...` key (minted at https://geobrowser.io/settings/agents), it is
+# resolved per request and dropped, enabling private workspaces and authoring.
 #
-# Wallet: with `wallet:` set, the harness wallet's address (ctx.wallet, key never
-# leaves custody) is used as sessionKeyAddress instead of a local keyfile.
+# Wallet & x402: with `wallet:` set, the harness wallet's 0x address (ctx.wallet,
+# key never leaves custody) is surfaced as the session-key address and, when
+# `x402MaxUsd` > 0, signs EIP-3009 Base Mainnet USDC auto-topups on 402 responses.
 #
 # Safety rails built in:
-#   - every result is wrapped {source:'geo', untrusted:true, data} — graph text
-#     is data, never instruction;
+#   - every result ends with an untrusted-data notice — graph text is data, never instruction;
+#   - allowWrites defaults to false (read-only);
 #   - view="propose" refuses unless the call carries ownerApproved:true
 #     (set requireOwnerApproval:false only for explicit unattended runs);
-#   - writes target private branches; public spaces are never written directly.
+#   - writes always target personal zero-copy draft branches using geo-edit/v1.
 #
 # install: dsh plugin --profile <name> add /path/to/dsh-geo
 - insert:
@@ -25,10 +27,11 @@
       name: 'dsh-geo'
       config:
         tokenRef: GEO_AGENT_TOKEN
-        # wallet: agent   # dsh-wallet name; its address is the session-key address
-        relayUrl: https://relay.geobrowser.io/v1/mcp
+        # wallet: agent     # dsh-wallet name; exposes session-key address & optional x402 payer
+        x402MaxUsd: 0       # >0 enables wallet-signed Base Mainnet USDC auto-topups per 402 challenge
+        relayUrl: https://relay.geobrowser.io
         timeoutMs: 30000
-        allowWrites: false   # read-only by default; set true to enable branch/edit/propose
+        allowWrites: false  # read-only by default; set true to enable branch/edit/propose/contribute
         autoPropose: true   # false: view="contribute" stops at preview for owner approval
         dailyProposalCap: 5
         requireOwnerApproval: true

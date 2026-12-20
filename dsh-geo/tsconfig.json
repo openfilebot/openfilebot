@@ -1,4 +1,40 @@
 {
   "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "paths": {
+      "@geoprotocol/geo-sdk": [
+        "./node_modules/@geoprotocol/geo-sdk/dist/index.d.ts",
+        "../node_modules/@geoprotocol/geo-sdk/dist/index.d.ts"
+      ],
+      "@geoprotocol/geo-sdk/relay": [
+        "./node_modules/@geoprotocol/geo-sdk/dist/src/relay/index.d.ts",
+        "../node_modules/@geoprotocol/geo-sdk/dist/src/relay/index.d.ts"
+      ],
+      "@geoprotocol/geo-sdk/edit": [
+        "./node_modules/@geoprotocol/geo-sdk/dist/src/relay/edit-builder.d.ts",
+        "../node_modules/@geoprotocol/geo-sdk/dist/src/relay/edit-builder.d.ts"
+      ],
+      "@geoprotocol/geo-sdk/geoql": [
+        "./node_modules/@geoprotocol/geo-sdk/dist/src/relay/geoql-builder.d.ts",
+        "../node_modules/@geoprotocol/geo-sdk/dist/src/relay/geoql-builder.d.ts"
+      ],
+      "@geoprotocol/geo-sdk/gql": [
+        "./node_modules/@geoprotocol/geo-sdk/dist/src/relay/gql-builder.d.ts",
+        "../node_modules/@geoprotocol/geo-sdk/dist/src/relay/gql-builder.d.ts"
+      ],
+      "@geoprotocol/geo-sdk/identity": [
+        "./node_modules/@geoprotocol/geo-sdk/dist/src/relay/identity.d.ts",
+        "../node_modules/@geoprotocol/geo-sdk/dist/src/relay/identity.d.ts"
+      ],
+      "@geoprotocol/geo-sdk/types": [
+        "./node_modules/@geoprotocol/geo-sdk/dist/src/relay/types.d.ts",
+        "../node_modules/@geoprotocol/geo-sdk/dist/src/relay/types.d.ts"
+      ],
+      "@geoprotocol/geo-sdk/x402": [
+        "./node_modules/@geoprotocol/geo-sdk/dist/src/relay/x402.d.ts",
+        "../node_modules/@geoprotocol/geo-sdk/dist/src/relay/x402.d.ts"
+      ]
+    }
+  },
   "include": ["src", "tests"]
 }

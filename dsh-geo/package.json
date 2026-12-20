@@ -1,7 +1,7 @@
 {
   "name": "dsh-geo",
-  "description": "Geo open knowledge graph for DeepSeek Harness: model-facing tools over the Geo Relay (Streamable HTTP MCP), with an owner-approval gate on proposals and untrusted-data envelopes on every result",
-  "version": "0.1.0",
+  "description": "Geo open knowledge graph for DeepSeek Harness over @geoprotocol/geo-sdk: ctx.geo client seam, progressive-disclosure geo_graph tool (v1 Relay discovery, search, GQL/GeoQL, declarative geo-edit/v1 branches & owner-gated proposals), optional x402 wallet auto-topup, and untrusted-data envelopes",
+  "version": "0.2.0",
   "type": "module",
   "main": "lib/index.js",
   "types": "lib/index.d.ts",
@@ -9,6 +9,14 @@
     ".": {
       "types": "./lib/index.d.ts",
       "default": "./lib/index.js"
+    },
+    "./client": {
+      "types": "./lib/client.d.ts",
+      "default": "./lib/client.js"
+    },
+    "./tools": {
+      "types": "./lib/tools.d.ts",
+      "default": "./lib/tools.js"
     },
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./src/*": "./src/*",
@@ -30,7 +38,9 @@
     "prepare": "tsdown"
   },
   "dependencies": {
-    "@deepseek-ai/schemastery": "3.20.1"
+    "@deepseek-ai/schemastery": "3.20.1",
+    "@geoprotocol/geo-sdk": "1.0.0-rc.1",
+    "viem": "2.58.14"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "~4.2.1",
@@ -47,6 +57,8 @@
     "@deepseek-ai/dsh-system-prompt": "0.3.0-rc.4",
     "@deepseek-ai/dsh-tool-registry-native": "0.3.0-rc.4",
     "@deepseek-ai/dsh-tools": "0.3.0-rc.4",
+    "tsdown": "0.23.10",
+    "typescript": "7.1.2",
     "vitest": "5.1.2"
   }
 }

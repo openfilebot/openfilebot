@@ -141,6 +141,6 @@ The image bakes in all five playbooks under `/opt/playbooks/{music,movies,tv,gam
 
 Source & full documentation: [Haven-hvn/openfilebot](https://github.com/Haven-hvn/openfilebot).
 
-## Geo (optional)
+## Geo (public reads on by default; authoring optional)
 
-Drop one shared key at `/data/keys/geo-agent-token` (0600; mint it at geobrowser.io/settings/agents). The entrypoint copies it into each domain's `.credentials.yaml`; a missing file means Geo stays unconfigured. The plugin is read-only unless `-e GEO_ALLOW_WRITES=true`, and clean one-entity branches are proposed automatically (capped per day) unless `-e GEO_AUTO_PROPOSE=false`. A write-capable key is a wider secret than a read-only one.
+Public Geo discovery and graph traversal (`dsh-geo` over `@geoprotocol/geo-sdk`) work anonymously out of the box. For authenticated quota, private workspaces, or authoring, drop one shared key at `/data/keys/geo-agent-token` (0600; mint it at geobrowser.io/settings/agents). The entrypoint copies it into each domain's `.credentials.yaml`; a missing file leaves Geo in anonymous public-read mode. The plugin is read-only unless `-e GEO_ALLOW_WRITES=true`, and clean one-entity `geo-edit/v1` branches are proposed automatically (capped per day) unless `-e GEO_AUTO_PROPOSE=false`. A write-capable key is a wider secret than a read-only one.

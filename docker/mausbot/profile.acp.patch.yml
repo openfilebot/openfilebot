@@ -271,11 +271,14 @@
   config:
     enabled: false
 
-# ── Geo knowledge graph (dsh-geo, mounted in every acp-<domain> profile) ──
-# The geo_agt_ key is never here: tokenRef GEO_AGENT_TOKEN resolves from the
-# domain's `.credentials.yaml`, written by the entrypoint from
-# /data/keys/geo-agent-token. Read-only unless GEO_ALLOW_WRITES=true.
+# ── Geo knowledge graph (dsh-geo over @geoprotocol/geo-sdk, mounted in every acp-<domain> profile) ──
+# Public reads work anonymously out of the box. The optional geo_agt_ key is
+# never here: tokenRef GEO_AGENT_TOKEN resolves from the domain's
+# `.credentials.yaml`, written by the entrypoint from /data/keys/geo-agent-token.
+# Read-only unless GEO_ALLOW_WRITES=true.
 - id: geo
   config:
+    wallet: agent
+    x402MaxUsd: !!js Number(process.env.GEO_X402_MAX_USD || 0)
     allowWrites: !!js process.env.GEO_ALLOW_WRITES === 'true'
     autoPropose: !!js process.env.GEO_AUTO_PROPOSE !== 'false'

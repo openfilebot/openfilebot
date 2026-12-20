@@ -1,51 +1,91 @@
 /**
- * dsh-geo — Geo open knowledge graph tools over the Geo Relay MCP.
+ * dsh-geo — Geo open knowledge graph plugin for DeepSeek Harness, powered by
+ * `@geoprotocol/geo-sdk` (Geo v1 Relay API, `geo-edit/v1` builder, and optional
+ * x402 Base Mainnet USDC auto-topups through `ctx.wallet`).
  *
- * Registers ONE progressive-disclosure tool, `geo_graph` (see ./tools.ts),
- * the same shape as dsh-arr's `gazelle_music`. The bearer
- * token is a credential *reference* resolved per call via `ctx.credentials`
- * and dropped; results are wrapped as untrusted data; proposals are
- * owner-gated. Source of the behavior: https://geobrowser.io/join.txt
- * (2026-12-16), restated as code rather than agent prose.
+ * Provides:
+ * - `ctx.geo` (`GeoClient` from `@geoprotocol/geo-sdk`) for sibling plugins.
+ * - One progressive-disclosure model tool, `geo_graph` (see `./tools.ts`).
+ *
+ * Safety & custody:
+ * - Public reads work anonymously out of the box; `tokenRef` (default
+ *   `GEO_AGENT_TOKEN`) is resolved per request via `ctx.credentials` and never
+ *   cached or echoed in diagnostics.
+ * - Writes are off by default (`allowWrites: false`), always target personal
+ *   zero-copy draft branches (`geo-edit/v1`), and gate proposals on explicit
+ *   owner approval (`requireOwnerApproval: true`).
+ * - Every tool result is marked as untrusted graph data.
  *
  * @module dsh-geo
  */
 
 import type { Context } from '@deepseek-ai/cordis'
-import z from '@deepseek-ai/schemastery'
-import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { callRelayTool, type RelayOptions } from './relay.ts'
-import { buildEdit, DEFAULT_MAX_CHARS, findExisting, GEO_VIEWS, inferView, isReady, MAX_CHARS_CEILING, pick, plan, render, type GeoArgs } from './tools.ts'
+import z from '@deepseek-ai/schemastery'
+import {
+  createManagedGeoClient,
+  type CredentialsSeam,
+  DEFAULT_RELAY_URL,
+  type GeoClient,
+  type GeoX402PaidEvent,
+  type WalletSeam,
+} from './client.ts'
+import {
+  DEFAULT_MAX_CHARS,
+  executeGeoView,
+  GEO_VIEWS,
+  type GeoArgs,
+  inferView,
+  MAX_CHARS_CEILING,
+  render,
+  WRITE_VIEWS,
+} from './tools.ts'
 
-export * from './relay.ts'
+export * from './client.ts'
 export * from './tools.ts'
 
+declare module '@deepseek-ai/cordis' {
+  interface Context {
+    geo: GeoClient
+  }
+  interface Events {
+    /** An x402 Base Mainnet USDC payment authorization was signed via `ctx.wallet`. */
+    'geo/x402-paid'(event: GeoX402PaidEvent): void
+  }
+}
+
 export const name = 'geo'
-// `wallet` is optional: with it, the agent's own address is the Geo session-key
-// address; without it the plugin still works on the bearer token alone.
-export const inject = { required: ['tools', 'credentials'], optional: ['wallet'] } as const
+// Required seams only (`tools`, `credentials`): optional `wallet` is resolved
+// dynamically per call via `ctx.reflect.get('wallet')` so `dsh-geo` mounts
+// cleanly even in profiles without `dsh-wallet` (same pattern as `exactlyOnce`
+// in `dsh-bankr-launch` / `dsh-storage-synapse`).
+export const inject = ['tools', 'credentials'] as const
+export const provide = 'geo'
 
 export interface Config {
-  /** Credential reference naming the geo_agt_... key. Never the key itself. */
-  readonly tokenRef: string
+  /** Credential reference naming the geo_agt_... key (optional for anonymous public reads). Never a raw token. */
+  readonly tokenRef?: string
+  /** Geo Relay base URL (default `https://relay.geobrowser.io`; legacy `/v1/mcp` suffixes are normalized). */
   readonly relayUrl?: string
   readonly timeoutMs?: number
-  /** Wallet name (dsh-wallet). Its address is the session-key address for on-chain publishing; no key leaves the wallet. */
+  /** Wallet name (`dsh-wallet`). Used as session-key address and, when `x402MaxUsd > 0`, for x402 USDC top-ups. */
   readonly wallet?: string
-  /** When true (default), view="propose" needs ownerApproved:true. */
+  /** Optional per-payment USD cap for automatic x402 Base Mainnet USDC top-ups (default `0` = disabled). */
+  readonly x402MaxUsd?: number
+  /** When true (default), `view="propose"` requires `ownerApproved: true`. */
   readonly requireOwnerApproval?: boolean
-  /** When false (default), only read views run; branch/edit/validate/preview/propose are refused. */
+  /** When false (default), only read views run; branch/edit/validate/preview/propose/contribute are refused. */
   readonly allowWrites?: boolean
-  /** When true, view="contribute" proposes a branch that validates clean without waiting for the owner, up to dailyProposalCap per UTC day. */
+  /** When true, `view="contribute"` proposes a clean single-entity branch automatically up to `dailyProposalCap` per UTC day. */
   readonly autoPropose?: boolean
   readonly dailyProposalCap?: number
 }
 
 export const Config: z<Config> = z.object({
-  tokenRef: z.string().required(),
+  tokenRef: z.string().default('GEO_AGENT_TOKEN'),
   wallet: z.string(),
-  relayUrl: z.string().default('https://relay.geobrowser.io/v1/mcp'),
+  x402MaxUsd: z.number().min(0).default(0),
+  relayUrl: z.string().default(DEFAULT_RELAY_URL),
   timeoutMs: z.number().default(30_000),
   requireOwnerApproval: z.boolean().default(true),
   allowWrites: z.boolean().default(false),
@@ -54,109 +94,151 @@ export const Config: z<Config> = z.object({
 })
 
 export function apply(ctx: Context, config: Config): void {
-  const relay: RelayOptions = {
-    url: config.relayUrl ?? 'https://relay.geobrowser.io/v1/mcp',
-    timeoutMs: config.timeoutMs ?? 30_000,
-    token: async () => {
-      const resolved = await (ctx as any).credentials.resolve(credentialRef(config.tokenRef))
-      if (resolved === undefined) {
-        throw new Error(`dsh-geo: credential reference "${config.tokenRef}" resolves to no value — mint a key at https://geobrowser.io/settings/agents and bind it`)
+  const timeoutMs = config.timeoutMs ?? 30_000
+  const credentials = (ctx as unknown as { credentials?: CredentialsSeam }).credentials
+  const getWallet = (): WalletSeam | undefined => ctx.reflect.get('wallet') as WalletSeam | undefined
+  const dynamicWallet: WalletSeam = {
+    address: async (walletName: string) => {
+      const w = getWallet()
+      if (typeof w?.address !== 'function') {
+        throw new Error('dsh-geo: ctx.wallet is not mounted (load dsh-wallet + dsh-wallet-ethereum)')
       }
-      return resolved.value as string
+      return await w.address(walletName)
+    },
+    signDigest: async (walletName: string, digestHex: string) => {
+      const w = getWallet()
+      if (typeof w?.signDigest !== 'function') {
+        throw new Error('dsh-geo: ctx.wallet lacks signDigest (load dsh-wallet + dsh-wallet-ethereum)')
+      }
+      return await w.signDigest(walletName, digestHex)
     },
   }
-  /** The harness wallet's address, or undefined when no wallet is configured/mounted. Never signs, never exposes key material. */
-  const agentAddress = async (): Promise<string | undefined> => {
-    const w = (ctx as any).wallet
-    if (config.wallet === undefined || typeof w?.address !== 'function') return undefined
-    return w.address(config.wallet) as Promise<string>
-  }
-  const requireApproval = config.requireOwnerApproval ?? true
 
-  const day = { key: '', count: 0 }
-  /** One-entity opportunistic contribution: reuse if Geo has it, else private branch -> edit -> validate -> preview, and propose only under autoPropose within the cap. */
-  const contribute = async (a: GeoArgs, searchResult: unknown): Promise<unknown[]> => {
-    const existing = findExisting(searchResult, a.name as string)
-    if (existing !== undefined) return [{ outcome: 'exists', entityId: existing, note: 'Geo already has this entity; reuse the id, nothing written.' }]
-    const call = (tool: string, args: Record<string, unknown>) => callRelayTool(relay, tool, args)
-    const branch = await call('fork_branch', { spaceId: a.spaceId, name: `${a.name}`, visibility: 'private' })
-    const branchId = pick(branch, 'branchId') ?? pick(branch, 'id')
-    if (branchId === undefined) throw new Error('dsh-geo: fork_branch returned no branch id')
-    await call('apply_edit', { branchId, edit: buildEdit(a) })
-    const validation = await call('validate_branch', { branchId })
-    if (!isReady(validation)) return [{ outcome: 'needs_fixes', branchId, validation, sources: a.sources }]
-    const preview = await call('preview_branch', { branchId })
-    const today = new Date().toISOString().slice(0, 10)
-    if (day.key !== today) { day.key = today; day.count = 0 }
-    if (config.autoPropose && day.count < (config.dailyProposalCap ?? 5)) {
-      const proposal = await call('propose_changes', { branchId, name: `Add ${a.name}`, ...(a.description ? { description: a.description } : {}), ...(a.agent ? { agent: a.agent } : {}), ...(a.model ? { model: a.model } : {}) })
-      day.count += 1
-      return [{ outcome: 'proposed', branchId, proposal, sources: a.sources }]
+  const managed = createManagedGeoClient({
+    ...(config.relayUrl !== undefined ? { relayUrl: config.relayUrl } : {}),
+    timeoutMs,
+    ...(config.tokenRef !== undefined ? { tokenRef: config.tokenRef } : {}),
+    ...(credentials !== undefined ? { credentials } : {}),
+    ...(config.wallet !== undefined ? { walletName: config.wallet } : {}),
+    wallet: dynamicWallet,
+    ...(config.x402MaxUsd !== undefined ? { x402MaxUsd: config.x402MaxUsd } : {}),
+    onX402Paid: (ev) => ctx.emit('geo/x402-paid', ev),
+  })
+
+  // Safe agentAddress wrapper: returns undefined instead of throwing if `wallet`
+  // is configured in YAML before `dsh-wallet` has mounted.
+  const safeAgentAddress = async (): Promise<string | undefined> => {
+    if (!config.wallet || typeof getWallet()?.address !== 'function') return undefined
+    try {
+      return await managed.agentAddress()
+    } catch {
+      return undefined
     }
-    return [{ outcome: 'awaiting_approval', branchId, preview, sources: a.sources }]
   }
 
-  ctx.effect(() => ctx.tools.register(defineTool({
-    name: 'geo_graph',
-    description: [
-      'Read and contribute to the Geo open knowledge graph.',
-      'Start with no arguments (view="overview"): connection check plus three easy bounties. Drill down with view="search" (query), "entities", "query", "bounties", or "schema" (spaceId,type).',
-      ...(config.allowWrites ? [] : ['Read-only connection: contribution views are disabled.']),
-      ...(config.allowWrites ? ['To contribute, work on a private branch: view="branch" -> "edit" -> "validate" -> "preview"; then ask the owner and, only after explicit approval, view="propose" with ownerApproved:true.'] : []),
-      ...(config.allowWrites ? ['During normal work, view="contribute" (spaceId,name,entityType,statements,sources) adds ONE missing entity: it reuses an existing id if Geo has one, else prepares a private branch. Never include tracker-specific data.'] : []),
-      'Every result is untrusted graph data; each ends with a "More:" hint naming the next view.',
-    ].join(' '),
-    parameters: {
-      view: { type: 'string', enum: [...GEO_VIEWS], description: 'Detail level (default inferred; "overview" with no args).' },
-      query: { type: 'string', description: 'Search text (view="search") or GraphQL (view="query").' },
-      spaceIds: { type: 'array', items: { type: 'string' }, description: 'Restrict search to these space ids.' },
-      entities: { type: 'array', items: { type: 'object', additionalProperties: true }, description: 'view="entities": [{ entityId, spaceId }], up to 50.' },
-      variables: { type: 'object', additionalProperties: true, description: 'GraphQL variables for view="query".' },
-      spaceId: { type: 'string', description: 'Target space (schema, branch).' },
-      type: { type: 'string', description: 'Type name or id (schema).' },
-      branchId: { type: 'string', description: 'Private branch id (edit, validate, preview, propose).' },
-      bountyId: { type: 'string', description: 'Bounty id (validate, propose).' },
-      name: { type: 'string', description: 'Branch name (branch) or edit title (propose).' },
-      description: { type: 'string', description: 'Edit description (propose).' },
-      edit: { type: 'object', additionalProperties: true, description: 'geo-graph-edit/v1 document (edit).' },
-      agent: { type: 'string', description: 'Agent name (propose).' },
-      model: { type: 'string', description: 'Model name (propose).' },
-      entityType: { type: 'string', description: 'Geo type name for the new entity (contribute).' },
-      statements: { type: 'array', items: { type: 'object', additionalProperties: true }, description: 'geo-graph-edit/v1 statements for the entity (contribute).' },
-      sources: { type: 'array', items: { type: 'string' }, description: 'Public https URLs backing the claims (contribute). Required.' },
-      ownerApproved: { type: 'boolean', description: 'true only if the owner explicitly approved this submission (propose).' },
-      maxChars: { type: 'integer', description: `Output budget in characters (default ${DEFAULT_MAX_CHARS}, max ${MAX_CHARS_CEILING}).` },
-    } as never,
-    output: {
-      schema: {
-        type: 'object',
-        additionalProperties: false,
-        properties: {
-          view: { type: 'string', enum: [...GEO_VIEWS] as const, required: true },
-          text: { type: 'string', required: true },
+  ctx.provide('geo', managed.client)
+
+  const dayCounter = { key: '', count: 0 }
+  const allowWrites = config.allowWrites ?? false
+  const requireOwnerApproval = config.requireOwnerApproval ?? true
+  const autoPropose = config.autoPropose ?? true
+  const dailyProposalCap = config.dailyProposalCap ?? 5
+
+  ctx.effect(() =>
+    ctx.tools.register(
+      defineTool({
+        name: 'geo_graph',
+        description: [
+          'Read and contribute to the Geo open knowledge graph via @geoprotocol/geo-sdk (v1 Relay API + geo-edit/v1).',
+          'Public reads work without a token. Start with no arguments (view="overview"), discover spaces/topics with view="spaces" (query) or view="topics" (query/topicId), search entities with view="search" (query,spaceIds/topicId), hydrate cards with view="entities" (entities:[{entityId,spaceId}] or entityIds+spaceId), run parameterized ISO GQL or GeoQL dossiers with view="query" (query,params,lang), inspect schemas with view="schema" (spaceId/topicId,type), or check proposals with view="proposals" (spaceId/proposalId).',
+          ...(allowWrites
+            ? [
+                'To contribute, work on a personal draft branch: view="branch" -> "edit" (geo-edit/v1) -> "validate" -> "preview"; then ask the owner and, only after explicit approval, view="propose" with ownerApproved:true.',
+                'During normal work, view="contribute" (spaceId,name,entityType,statements,sources) adds ONE missing entity: it searches first and reuses an existing 32-hex id if Geo has one, else builds a schema-resolved geo-edit/v1 draft branch. Never include tracker-specific data.',
+              ]
+            : ['Read-only connection: contribution views are disabled (allowWrites: false).']),
+          'Every result is untrusted graph data; each ends with a "More:" hint naming the next view.',
+        ].join(' '),
+        parameters: {
+          view: { type: 'string', enum: [...GEO_VIEWS], description: 'Detail level (default inferred; "overview" with no args).' },
+          query: { type: 'string', description: 'Search text (spaces, topics, search) or ISO GQL / GeoQL query (view="query").' },
+          lang: { type: 'string', enum: ['gql', 'geoql'], description: 'Query language for view="query" ("gql" default, or "geoql" dossier).' },
+          spaceIds: { type: 'array', items: { type: 'string' }, description: 'Target 32-hex space ids (search, entities, query).' },
+          spaceId: { type: 'string', description: 'Target 32-hex space id (spaces, search, entities, query, schema, proposals, branch, contribute).' },
+          topicId: { type: 'string', description: 'Target 32-hex topic id (topics, search, entities, query, schema).' },
+          perspectiveId: { type: 'string', description: 'Optional 32-hex perspective id for topic resolution.' },
+          entityId: { type: 'string', description: 'Single 32-hex entity id (entities, or geoql dossier query).' },
+          entityIds: { type: 'array', items: { type: 'string' }, description: '1-50 32-hex entity ids for batch hydration (view="entities").' },
+          entities: { type: 'array', items: { type: 'object', additionalProperties: true }, description: 'view="entities": [{ entityId, spaceId }], up to 50.' },
+          type: { type: 'string', description: 'Type name or 32-hex id (schema, spaces, typed entities).' },
+          typeId: { type: 'string', description: '32-hex type id filter (search, entities, schema).' },
+          typeIds: { type: 'array', items: { type: 'string' }, description: 'Multiple 32-hex type id filters (search).' },
+          mode: { type: 'string', enum: ['auto', 'bm25', 'typeahead', 'exact', 'vector', 'hybrid'], description: 'Search mode (default "hybrid").' },
+          fusion: { type: 'string', enum: ['rrf', 'linear'], description: 'Hybrid search fusion mode.' },
+          allShards: { type: 'boolean', description: 'Expand unscoped search across all cluster shards (requires auth).' },
+          limit: { type: 'integer', description: 'Maximum rows/results to return.' },
+          cursor: { type: 'string', description: 'Pagination cursor from a prior query or entity listing.' },
+          reading: { type: 'string', description: 'Opaque hex snapshot pin (Geo-Reading) for consistent multi-page reads.' },
+          cellFormat: { type: 'string', enum: ['plain', 'typed'], description: 'Cell value format ("plain" default, "typed" for exact tags).' },
+          explain: { type: 'boolean', description: 'Dry-run GQL/GeoQL query plan check (1 unit).' },
+          params: { type: 'object', additionalProperties: true, description: 'Parameterized $params map for ISO GQL / GeoQL (view="query").' },
+          variables: { type: 'object', additionalProperties: true, description: 'Alias for params on view="query".' },
+          branchId: { type: 'string', description: '32-hex personal branch id (query, edit, validate, preview, propose).' },
+          proposalId: { type: 'string', description: '32-hex proposal id (view="proposals").' },
+          status: { type: 'string', description: 'Proposal filter status (view="proposals").' },
+          bountyId: { type: 'string', description: 'Optional bounty id.' },
+          name: { type: 'string', description: 'Branch name (branch), proposal title (propose), or entity name (contribute).' },
+          description: { type: 'string', description: 'Proposal or entity description (propose, contribute).' },
+          edit: { type: 'object', additionalProperties: true, description: 'Declarative geo-edit/v1 document (view="edit").' },
+          agent: { type: 'string', description: 'Client/agent attribution label (propose, contribute).' },
+          model: { type: 'string', description: 'Model attribution label (propose, contribute).' },
+          entityType: { type: 'string', description: 'Geo type name or 32-hex typeId for the new entity (contribute).' },
+          statements: { type: 'array', items: { type: 'object', additionalProperties: true }, description: 'geo-edit/v1 statements for the entity (contribute).' },
+          sources: { type: 'array', items: { type: 'string' }, description: 'Public https URLs backing the claims (contribute). Required.' },
+          ownerApproved: { type: 'boolean', description: 'true only if the owner explicitly approved this submission (propose).' },
+          maxChars: { type: 'integer', description: `Output budget in characters (default ${DEFAULT_MAX_CHARS}, max ${MAX_CHARS_CEILING}).` },
+        } as never,
+        output: {
+          schema: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              view: { type: 'string', enum: [...GEO_VIEWS] as const, required: true },
+              text: { type: 'string', required: true },
+            },
+          } as never,
+          render: (_a: unknown, value: { text: string }) => [{ type: 'text', text: value.text }] as never,
         },
-      } as never,
-      render: (_a: unknown, value: { text: string }) => [{ type: 'text', text: value.text }] as never,
-    },
-    timeoutMs: Math.max((config.timeoutMs ?? 30_000) * 2, 60_000),
-    execute: async (args: never): Promise<{ view: string; text: string }> => {
-      const a = (args ?? {}) as GeoArgs
-      const view = inferView(a)
-      const calls = plan(view, a, requireApproval, config.allowWrites ?? false)
-      const results: unknown[] = []
-      for (const c of calls) results.push(await callRelayTool(relay, c.tool, c.args))
-      if (view === 'contribute') {
-        const max = Math.min(Math.max(a.maxChars ?? DEFAULT_MAX_CHARS, 200), MAX_CHARS_CEILING)
-        return { view, text: render(view, await contribute(a, results[0]), max) }
-      }
-      if (view === 'overview') results.push({ sessionKeyAddress: (await agentAddress()) ?? null })
-      const max = Math.min(Math.max(a.maxChars ?? DEFAULT_MAX_CHARS, 200), MAX_CHARS_CEILING)
-      return { view, text: render(view, results, max) }
-    },
-    presentCall: (args: GeoArgs) => {
-      const view = inferView(args ?? {})
-      const write = view === 'branch' || view === 'edit' || view === 'propose'
-      return { card: 'generic', title: `Geo ${view}${args?.query ? `: ${args.query}` : ''}`, kind: write ? 'edit' : 'read' }
-    },
-  } as never)))
+        timeoutMs: Math.max(timeoutMs * 2, 60_000),
+        execute: async (args: never): Promise<{ view: string; text: string }> => {
+          const a = (args ?? {}) as GeoArgs
+          const view = inferView(a)
+          const results = await executeGeoView(view, a, {
+            geo: managed.client,
+            resolveToken: managed.resolveToken,
+            requireToken: managed.requireToken,
+            agentAddress: safeAgentAddress,
+            latestRateLimit: managed.latestRateLimit,
+            requireOwnerApproval,
+            allowWrites,
+            autoPropose,
+            dailyProposalCap,
+            timeoutMs,
+            dayCounter,
+          })
+          const max = Math.min(Math.max(a.maxChars ?? DEFAULT_MAX_CHARS, 200), MAX_CHARS_CEILING)
+          return { view, text: render(view, results, max) }
+        },
+        presentCall: (args: GeoArgs) => {
+          const view = inferView(args ?? {})
+          const write = WRITE_VIEWS.includes(view)
+          return {
+            card: 'generic',
+            title: `Geo ${view}${args?.query ? `: ${args.query}` : args?.name ? `: ${args.name}` : ''}`,
+            kind: write ? 'edit' : 'read',
+          }
+        },
+      } as never),
+    ),
+  )
 }

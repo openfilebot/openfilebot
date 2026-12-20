@@ -35,3 +35,4 @@ overrides:
 ignoreScripts: true
 minimumReleaseAgeExclude:
   - '@deepseek-ai/*'
+  - '@geoprotocol/*'

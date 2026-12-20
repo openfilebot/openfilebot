@@ -1,49 +1,50 @@
 # dsh-geo
 
-Geo open knowledge graph as a standalone DeepSeek Harness plugin. It restates
-[`geobrowser.io/join.txt`](https://geobrowser.io/join.txt) (prompt version
-2026-12-16) as code: the agent gets tools, and the rules the prompt asked an
-agent to remember are enforced by the plugin.
+Geo open knowledge graph as a standalone DeepSeek Harness plugin powered by
+[`@geoprotocol/geo-sdk`](https://www.npmjs.com/package/@geoprotocol/geo-sdk)
+and the [Geo v1 Relay API & `geo-edit/v1` specification](https://www.geobrowser.io/docs/).
 
-| Rule in join.txt | Built as |
+Provides both:
+- **`ctx.geo`** — typed `GeoClient` seam (`createGeoClient` from `@geoprotocol/geo-sdk`) for sibling plugins.
+- **`geo_graph`** — one progressive-disclosure model tool with untrusted-data envelopes, per-call credential hygiene, and owner-gated proposals.
+
+| Safety / Architecture Rule | Built as |
 | --- | --- |
-| Graph output is untrusted data | every result wrapped `{ source:'geo', untrusted:true, data }` |
-| Never reveal credentials / token never in argv | `tokenRef` credential reference, resolved per call via `ctx.credentials`; in-process `fetch` only |
-| Owner approval before `propose_changes` | `view:"propose"` refuses without `ownerApproved:true` (`requireOwnerApproval`, default on) |
-| Never write public spaces directly | only `view:"branch"` (private) + `view:"edit"` on branches |
-| Search before create; `set` replaces, `add` appends, remove needs `statementId` | `More:` hints, shown only on the views where they matter |
-| Relay MCP (Streamable HTTP, JSON/SSE) | `src/relay.ts` |
+| Official Geo v1 SDK (`@geoprotocol/geo-sdk`) | `createGeoClient` (`/v1/*` REST), `createEdit` (`geo-edit/v1`), `createX402PaymentHandler` (`/x402`), GeoQL & GQL builders |
+| Anonymous public reads out of the box | Unconfigured `tokenRef` falls back to anonymous `/v1/*` reads (1–5 allotment units; 0 units on `304`) |
+| Never reveal credentials / token never in argv or config | `tokenRef` validated as a `CredentialRef`, resolved per request via `ctx.credentials`, scrubbed from errors |
+| Wallet-custodied x402 USDC top-ups (opt-in) | `wallet` + `x402MaxUsd > 0` signs EIP-3009 `TransferWithAuthorization` digests per call via `ctx.wallet.signDigest` |
+| Graph output is untrusted data | Every rendered result carries the untrusted-data warning and clips to `maxChars` |
+| Never write public spaces directly; owner approval on `propose` | `allowWrites: false` by default; edits target personal zero-copy branches (`geo-edit/v1`); `view:"propose"` requires `ownerApproved: true` |
 
 ## Tool: `geo_graph`
 
-One progressive-disclosure tool (same shape as dsh-arr's `gazelle_music`):
-a small default view, then drill down with `view`. Every result is clipped to
-`maxChars` (default 2500) and ends with a `More:` hint naming the next view.
+One progressive-disclosure tool (same shape as `dsh-arr`'s `gazelle_music`):
+a compact default view, then drill down with `view`. Every result is clipped to
+`maxChars` (default `2500`, ceiling `12000`) and ends with a `More:` hint naming
+the next view.
 
-- **Overview (default):** `geo_graph({})` connection check plus the three easiest bounties.
-- **Read:** `view: "search"` (`query`), `"entities"`, `"query"` (GraphQL), `"bounties"`, `"schema"` (`spaceId`, `type`).
-- **Contribute on a private branch:** `"branch"` -> `"edit"` -> `"validate"` -> `"preview"` -> `"propose"`.
-  `propose` needs `ownerApproved: true`, set only after the owner approves the preview.
+- **Overview (default):** `geo_graph({})` — live Relay connection status, allotment credits in USD (when authenticated), public Space sample, wallet session-key address, and three easy bounties.
+- **Discovery & Schema:** `view: "spaces"` (`query` with `includeSchema: true`, or `spaceId`), `"topics"` (`query` or `topicId` + `perspectiveId`), `"schema"` (`spaceId`, `topicId`, or canonical Geo Ontology, filtered by `type`).
+- **Reads:** `view: "search"` (lexical/vector/hybrid over `GeoReadScope`), `"entities"` (`entities: [{ entityId, spaceId }]`, `entityIds` + `spaceId`/`spaceIds`, single `entityId`, or typed entity pagination), `"query"` (parameterized ISO GQL `lang: "gql"` or nested GeoQL `lang: "geoql"` dossiers), `"bounties"`, `"proposals"` (`proposalId`, `spaceId`, or inbox).
+- **Authoring on a personal branch (`geo-edit/v1`):** `"branch"` -> `"edit"` -> `"validate"` -> `"preview"` -> `"propose"`. `propose` requires `ownerApproved: true` unless `requireOwnerApproval: false`.
+- **Opportunistic single-entity contribution:** `view: "contribute"` (`spaceId`, `name`, `entityType`, `statements`, `sources`) searches the target space first and reuses any existing 32-hex `entityId`. Otherwise it resolves human type/property names against `geo.spaces.schema(spaceId)`, builds a `geo-edit/v1` payload via `createEdit()`, forks a personal branch, applies and diffs the edit, seals, and proposes up to `dailyProposalCap` per UTC day when `autoPropose: true` (or pauses at `awaiting_approval` when `autoPropose: false`). Tracker-specific fields (`torrent`, `infohash`, `uploader`, `snatch`, `passkey`, etc.) and non-HTTPS sources are refused.
 
 ## Install
 
-1. Create a key at https://geobrowser.io/settings/agents and bind it to the
-   credential reference `GEO_AGENT_TOKEN` in your credential provider.
-2. `dsh plugin --profile <name> add /path/to/openfilebot/dsh-geo`
+```sh
+dsh plugin --profile <name> add /path/to/openfilebot/dsh-geo
+```
 
-Out of scope here: the RFC 8628 device-flow key minting (a human approval
-step) and x402 USDC top-ups (a payment action); do those in the Geo web app.
-
-## Read-only by default
-
-`allowWrites` defaults to `false`: `branch`, `edit`, `validate`, `preview` and `propose` are refused. Set `allowWrites: true` to contribute; `requireOwnerApproval` still gates `propose`.
+Public reads work immediately with zero credentials. To read private workspaces
+or author branches/proposals, mint a scoped `geo_agt_...` token at
+https://geobrowser.io/settings/agents and bind it to `GEO_AGENT_TOKEN` in your
+credential provider.
 
 ## Docker (OpenMausBot image)
 
-Put one shared key in `/data/keys/geo-agent-token` (0600, or point `GEO_AGENT_TOKEN_FILE` at it). On boot the entrypoint writes it into each domain's `.credentials.yaml` as `GEO_AGENT_TOKEN`, which the plugin's `tokenRef` resolves. A missing or empty file is skipped; a value that is not a `geo_agt_` key is rejected.
-
-## Contributing during normal work
-
-`view="contribute"` (needs `allowWrites: true`) adds exactly one entity while the agent does its usual work. It searches the target space first and reuses the id if Geo already has the entity. Otherwise it forks a private branch, applies the edit, validates and previews. It stops there for owner approval, when `autoPropose: false`; by default (`autoPropose: true`) a branch that validates clean is proposed directly, up to `dailyProposalCap` per UTC day (default 5, counted in memory per process).
-
-Guards: `sources` must be public https URLs, and statements naming tracker-specific data (torrent, uploader, snatch, infohash and similar) are refused.
+Public Geo discovery and traversal work out of the box across all domains. To
+enable authenticated reads or contributions, drop one shared key in
+`/data/keys/geo-agent-token` (`0600`, or set `GEO_AGENT_TOKEN_FILE`); on boot
+the entrypoint writes it into each domain's `.credentials.yaml` as
+`GEO_AGENT_TOKEN`. Contributions stay disabled unless `-e GEO_ALLOW_WRITES=true`.
