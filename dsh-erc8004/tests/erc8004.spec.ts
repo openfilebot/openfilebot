@@ -44,7 +44,7 @@ async function harness() {
   const mockSynapse: any = {
     store: vi.fn(async (data: Uint8Array) => ({ cid: 'bafybeihhal5hlbylkibniig6j72wdrm7lr4nf6z47natleh2jkyosrg7di', pieceCid: 'bafkpiece123' })),
   }
-  ;(ctx as any).synapse = mockSynapse
+  ctx.provide('synapse', mockSynapse)
   await ctx.plugin(erc8004 as any, {
     wallet: 'agent',
     baseRpcUrl: 'https://ethereum-sepolia-rpc.publicnode.com',
@@ -280,7 +280,7 @@ describe('exactly-once: timeout-after-broadcast + read-back (real register path)
     const mockSynapse: any = {
       store: vi.fn(async (data: Uint8Array) => ({ cid: CID, pieceCid: 'bafkpiece123' })),
     }
-    ;(ctx as any).synapse = mockSynapse
+    ctx.provide('synapse', mockSynapse)
     await ctx.plugin(erc8004 as any, {
       wallet: 'agent',
       baseRpcUrl: 'https://ethereum-sepolia-rpc.publicnode.com',
