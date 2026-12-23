@@ -81,6 +81,37 @@ async function withTimeout<T>(work: Promise<T>, ms: number, onTimeout: () => Err
   }
 }
 
+/**
+ * Normalize the provider-dependent `signTransaction` seam result into the
+ * complete signed transaction viem expects callers to broadcast.
+ *
+ * The `raw` adapter returns a full signed tx, while OWS returns a bare
+ * 65-byte RSV (`0x` + 130 hex chars, or 130 prefix-less hex chars).
+ */
+async function assembleSignedTransaction(
+  transaction: unknown,
+  signature: string,
+): Promise<`0x${string}`> {
+  if (typeof signature !== 'string') {
+    throw new Error('dsh-erc8004: wallet seam returned a non-hex signature')
+  }
+  const hex = signature.startsWith('0x') ? signature.slice(2) : signature
+  if (!/^[0-9a-fA-F]+$/.test(hex) || hex.length === 0) {
+    throw new Error('dsh-erc8004: wallet seam returned a non-hex signature')
+  }
+  if (hex.length !== 130) return `0x${hex}` as `0x${string}`
+  const { serializeTransaction } = await import('viem')
+  const v = parseInt(hex.slice(128, 130), 16)
+  if (!Number.isInteger(v) || v > 28) {
+    throw new Error('dsh-erc8004: wallet seam returned a malformed RSV signature')
+  }
+  return serializeTransaction(transaction as never, {
+    r: `0x${hex.slice(0, 64)}`,
+    s: `0x${hex.slice(64, 128)}`,
+    yParity: v >= 27 ? v - 27 : v,
+  } as never) as `0x${string}`
+}
+
 const TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef'
 
 /** Parse the ERC-721 tokenId out of a registration receipt's Transfer log. */
@@ -437,28 +468,54 @@ export class Erc8004Runtime {
       args: [tokenUri],
     })
 
-    // Prepare transaction request (nonce, gas, etc.) via publicClient
+    // Prepare EIP-1559 transaction request (nonce, gas, fee caps) via publicClient
     const nonce = await publicClient.getTransactionCount({ address: owner as `0x${string}` })
     const gas = await publicClient.estimateGas({ account: owner as `0x${string}`, to: this._identityRegistry, data }).catch(() => 200_000n)
-    let gasPrice: bigint | undefined
-    try {
-      gasPrice = await publicClient.getGasPrice()
-    } catch { gasPrice = undefined }
+    const MIN_PRIORITY_FEE = 100_000_000n // 0.1 gwei floor so post-merge blocks include promptly
+    let maxFeePerGas: bigint | undefined
+    let maxPriorityFeePerGas: bigint | undefined
+    if (typeof publicClient.estimateFeesPerGas === 'function') {
+      try {
+        const fees = await publicClient.estimateFeesPerGas()
+        if (typeof fees?.maxFeePerGas === 'bigint') {
+          const tip = typeof fees.maxPriorityFeePerGas === 'bigint' && fees.maxPriorityFeePerGas > MIN_PRIORITY_FEE
+            ? fees.maxPriorityFeePerGas
+            : MIN_PRIORITY_FEE
+          maxPriorityFeePerGas = tip
+          maxFeePerGas = fees.maxFeePerGas > tip ? fees.maxFeePerGas : fees.maxFeePerGas + tip
+        }
+      } catch {}
+    }
+    if (maxFeePerGas === undefined || maxPriorityFeePerGas === undefined) {
+      try {
+        const base = await publicClient.getGasPrice()
+        const tip = typeof publicClient.estimateMaxPriorityFeePerGas === 'function'
+          ? await publicClient.estimateMaxPriorityFeePerGas().catch(() => MIN_PRIORITY_FEE)
+          : MIN_PRIORITY_FEE
+        maxPriorityFeePerGas = tip > MIN_PRIORITY_FEE ? tip : MIN_PRIORITY_FEE
+        maxFeePerGas = base * 2n + maxPriorityFeePerGas
+      } catch {
+        maxPriorityFeePerGas = MIN_PRIORITY_FEE
+        maxFeePerGas = 2_000_000_000n // 2 gwei conservative fallback when RPC fee queries fail
+      }
+    }
 
-    const tx: any = {
+    const tx = {
       to: this._identityRegistry as `0x${string}`,
       data,
       nonce,
       gas,
-      ...(gasPrice !== undefined ? { gasPrice } : {}),
+      maxFeePerGas,
+      maxPriorityFeePerGas,
       chainId: this._chainId,
-      type: 'legacy' as const,
+      type: 'eip1559' as const,
     }
 
     const serializedUnsigned = serializeTransaction(tx as any)
-    const { signature: signedRaw } = await walletSeam.signTransaction(this.wallet, serializedUnsigned)
-    // wallet returns signed transaction hex (OWS sign-only) — send via publicClient
-    const hash: `0x${string}` = await publicClient.sendRawTransaction({ serializedTransaction: signedRaw as `0x${string}` })
+    const { signature } = await walletSeam.signTransaction(this.wallet, serializedUnsigned)
+    const signedRaw = await assembleSignedTransaction(tx, signature as string)
+    // wallet returns signed transaction hex (or OWS RSV assembled above) — send via publicClient
+    const hash: `0x${string}` = await publicClient.sendRawTransaction({ serializedTransaction: signedRaw })
 
     const key = `uri:${tokenUri}`
     let record = prior ?? this.attempts.get(key)

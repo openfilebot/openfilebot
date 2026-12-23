@@ -319,6 +319,7 @@ describe('exactly-once: timeout-after-broadcast + read-back (real register path)
         return nonce
       },
       estimateGas: async () => 200_000n,
+      estimateFeesPerGas: async () => ({ maxFeePerGas: 2_100_000_000n, maxPriorityFeePerGas: 100_000_000n }),
       getGasPrice: async () => 1_000_000_000n,
       sendRawTransaction: async ({ serializedTransaction }: { serializedTransaction: string }) => {
         chain.sends.push(serializedTransaction)
@@ -484,6 +485,31 @@ describe('exactly-once: timeout-after-broadcast + read-back (real register path)
     expect(second).toEqual(first)
     expect(mockSynapse.store).toHaveBeenCalledTimes(1)
     expect(chain.sends).toHaveLength(1)
+  })
+
+  it('serializes EIP-1559 (type-2, 0x02 prefix) transactions and assembles bare OWS RSV signatures', async () => {
+    const { ctx, rt, chain } = await chainHarness()
+    const { keccak256, parseTransaction } = await import('viem')
+    const { privateKeyToAccount } = await import('viem/accounts')
+    const signer = privateKeyToAccount('0x' + 'aa'.repeat(32))
+    const unsignedPayloads: string[] = []
+    // @ts-ignore mock OWS bare 130-char RSV return shape (no 0x prefix)
+    ctx.wallet.address = vi.fn(async () => signer.address)
+    // @ts-ignore mock
+    ctx.wallet.signTransaction = vi.fn(async (_name: string, payload: string) => {
+      unsignedPayloads.push(payload)
+      const rsv = await signer.sign({ hash: keccak256(payload as `0x${string}`) })
+      return { address: signer.address, signature: rsv.slice(2) as any }
+    })
+    await rt.register(URI)
+    expect(unsignedPayloads).toHaveLength(1)
+    expect(unsignedPayloads[0]!.startsWith('0x02')).toBe(true)
+    const parsedUnsigned = parseTransaction(unsignedPayloads[0] as `0x${string}`)
+    expect(parsedUnsigned.type).toBe('eip1559')
+    expect(parsedUnsigned.maxFeePerGas).toBe(2_100_000_000n)
+    expect(parsedUnsigned.maxPriorityFeePerGas).toBe(100_000_000n)
+    expect(chain.sends).toHaveLength(1)
+    expect(chain.sends[0]!.startsWith('0x02')).toBe(true)
   })
 })
 
