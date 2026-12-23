@@ -30,6 +30,17 @@ import {
   shellQuote,
   writeModelEnv,
 } from '../mausbot/seed-openmausbot-core.mjs'
+import { evaluateModelCheck } from '../mausbot/flight-check.mjs'
+import {
+  DEFAULT_OFM_MODEL_ID,
+  DEFAULT_OFM_PORT,
+  OFM_DISCLAIMER_VERSION,
+  buildOfmBaseUrl,
+  ensureOfmSettings,
+  isOfmEnabled,
+  resolveOfmModelEnv,
+  resolveOfmPort,
+} from '../ofm-core.mjs'
 
 const tempDirs: string[] = []
 
@@ -538,5 +549,164 @@ describe('setup-indexers v2 declarative manifest', () => {
     expect(second.added).toEqual([])
     expect(second.skipped).toContain('yts')
     expect(second.skipped).toContain('MyTracker')
+  })
+})
+
+describe('optional Our Free Model (OFM) loopback gateway integration', () => {
+  it('stays strictly disabled by default unless ENABLE_OFM explicitly opts in', () => {
+    expect(isOfmEnabled({})).toBe(false)
+    expect(isOfmEnabled({ ENABLE_OFM: '' })).toBe(false)
+    expect(isOfmEnabled({ ENABLE_OFM: '0' })).toBe(false)
+    expect(isOfmEnabled({ ENABLE_OFM: 'false' })).toBe(false)
+    expect(isOfmEnabled({ ENABLE_OFM: 'no' })).toBe(false)
+
+    expect(isOfmEnabled({ ENABLE_OFM: '1' })).toBe(true)
+    expect(isOfmEnabled({ ENABLE_OFM: 'true' })).toBe(true)
+    expect(isOfmEnabled({ ENABLE_OFM: 'YES' })).toBe(true)
+    expect(isOfmEnabled({ ENABLE_OFM: 'on' })).toBe(true)
+
+    expect(resolveOfmModelEnv({})).toEqual({ enabled: false, envPatch: {} })
+  })
+
+  it('pre-seeds managed loopback settings.json (0600, disclaimerAck=3, forwardKey, combo) idempotently', () => {
+    const dir = makeTempDir()
+    const first = ensureOfmSettings(dir, { port: 18900 })
+    expect(first.baseUrl).toBe('http://127.0.0.1:18900/v1')
+    expect(first.forwardKey).toMatch(/^ofm-[A-Za-z0-9_-]{32}$/)
+    expect(first.defaultModelId).toBe(DEFAULT_OFM_MODEL_ID)
+
+    const saved = JSON.parse(readFileSync(first.settingsPath, 'utf8'))
+    expect(saved.distribution).toBe('managed')
+    expect(saved.updateCheckHours).toBe(0)
+    expect(saved.autoReloadWatch).toBe(false)
+    expect(saved.autoUpdateExtensions).toBe(false)
+    expect(saved.standalonePort).toBe(18900)
+    expect(saved.standaloneLanEnabled).toBe(false)
+    expect(saved.disclaimerAck).toBe(OFM_DISCLAIMER_VERSION)
+    expect(saved.forwardKey).toBe(first.forwardKey)
+    expect(saved.managementKey).toMatch(/^ofm-[A-Za-z0-9_-]{32}$/)
+    expect(saved.managementKey).not.toBe(saved.forwardKey)
+    expect(saved.combos?.[0]?.id).toBe('combo:recommended-free')
+
+    // Re-running preserves existing forwardKey and custom user combos while enforcing managed loopback posture.
+    writeFileSync(first.settingsPath, JSON.stringify({
+      ...saved,
+      standaloneLanEnabled: true,
+      distribution: 'self',
+      combos: [{ id: 'combo:custom', name: 'Custom', models: ['glm-5.3-flash-free'], strategy: 'fallback', enabled: true }],
+    }, null, 2))
+    const second = ensureOfmSettings(dir, { port: 18905 })
+    expect(second.forwardKey).toBe(first.forwardKey)
+    const after = JSON.parse(readFileSync(second.settingsPath, 'utf8'))
+    expect(after.distribution).toBe('managed')
+    expect(after.standaloneLanEnabled).toBe(false)
+    expect(after.standalonePort).toBe(18905)
+    expect(after.combos).toHaveLength(1)
+    expect(after.combos[0].id).toBe('combo:custom')
+  })
+
+  it('wires MODEL_BASE_URL, MODEL_ID, and MODEL_API_KEY from OFM while respecting explicit operator overrides', () => {
+    const dir = makeTempDir()
+    const auto = resolveOfmModelEnv({ ENABLE_OFM: '1', OFM_HOME: dir })
+    expect(auto.enabled).toBe(true)
+    expect(auto.envPatch.MODEL_BASE_URL).toBe(buildOfmBaseUrl(DEFAULT_OFM_PORT))
+    expect(auto.envPatch.MODEL_ID).toBe('combo:recommended-free')
+    expect(auto.envPatch.MODEL_API_KEY).toMatch(/^ofm-/)
+
+    // Operator chooses a specific OFM model id while keeping OFM's loopback baseURL + forwardKey.
+    const customModel = resolveOfmModelEnv({
+      ENABLE_OFM: '1',
+      OFM_HOME: dir,
+      MODEL_ID: 'deepseek-v4.1-flash-free',
+    })
+    expect(customModel.envPatch.MODEL_BASE_URL).toBe('http://127.0.0.1:18900/v1')
+    expect(customModel.envPatch.MODEL_ID).toBe('deepseek-v4.1-flash-free')
+    expect(customModel.envPatch.MODEL_API_KEY).toBe(auto.envPatch.MODEL_API_KEY)
+
+    // Invalid OFM_PORT fails loud.
+    expect(() => resolveOfmPort({ OFM_PORT: '99999' })).toThrow(/Invalid OFM_PORT/)
+    expect(() => resolveOfmPort({ OFM_PORT: 'abc' })).toThrow(/Invalid OFM_PORT/)
+  })
+
+  it('resolves spark/combo:recommended-free in seed-openmausbot without leaking forwardKey into config.json', () => {
+    const dir = makeTempDir()
+    const resolved = resolveOfmModelEnv({ ENABLE_OFM: '1', OFM_HOME: dir })
+    const modelEnvFile = join(dir, 'model.env')
+    writeModelEnv(modelEnvFile, resolved.envPatch)
+
+    const persistedText = readFileSync(modelEnvFile, 'utf8')
+    expect(persistedText).toContain(`ENABLE_OFM='1'`)
+    expect(persistedText).toContain(`MODEL_BASE_URL='http://127.0.0.1:18900/v1'`)
+    expect(persistedText).toContain(`MODEL_ID='combo:recommended-free'`)
+
+    // Even when supervisor children only read model.env, resolveDefaultModelId picks spark/combo:recommended-free.
+    expect(resolveDefaultModelId({ MODEL_ENV_FILE: modelEnvFile })).toBe('spark/combo:recommended-free')
+    expect(resolveDefaultModelId({
+      ENABLE_OFM: '1',
+      MODEL_ENV_FILE: join(dir, 'absent.env'),
+    })).toBe('spark/combo:recommended-free')
+
+    const ombCfg = buildInitialOpenMausBotConfig({
+      ...resolved.envPatch,
+      MODEL_ENV_FILE: modelEnvFile,
+    })
+    expect(ombCfg.defaultModelSelection).toEqual({
+      instanceId: 'deepseek',
+      model: 'spark/combo:recommended-free',
+    })
+    expect(JSON.stringify(ombCfg)).not.toContain(resolved.envPatch.MODEL_API_KEY)
+  })
+
+  it('checks local OFM gateway health in Flight Check when ENABLE_OFM=1', () => {
+    const unconfigured = evaluateModelCheck({ env: {}, modelEnv: {}, ombErrLog: '' })
+    expect(unconfigured.status).toBe('error')
+    expect(unconfigured.nextAction).toContain('ENABLE_OFM=1')
+
+    const healthyOfm = evaluateModelCheck({
+      env: { ENABLE_OFM: '1' },
+      modelEnv: {
+        ENABLE_OFM: '1',
+        MODEL_BASE_URL: 'http://127.0.0.1:18900/v1',
+        MODEL_ID: 'combo:recommended-free',
+        MODEL_API_KEY: 'ofm-secret',
+      },
+      ombErrLog: '',
+      ofmHealthOk: true,
+    })
+    expect(healthyOfm.status).toBe('ok')
+    expect(healthyOfm.ofm).toBe(true)
+    expect(healthyOfm.summary).toContain('Our Free Model')
+
+    const downOfm = evaluateModelCheck({
+      env: { ENABLE_OFM: '1' },
+      modelEnv: {
+        ENABLE_OFM: '1',
+        MODEL_BASE_URL: 'http://127.0.0.1:18900/v1',
+        MODEL_ID: 'combo:recommended-free',
+        MODEL_API_KEY: 'ofm-secret',
+      },
+      ombErrLog: '',
+      ofmHealthOk: false,
+    })
+    expect(downOfm.status).toBe('error')
+    expect(downOfm.nextAction).toContain('ofm.err.log')
+  })
+
+  it('wires ONE shared OFM supervisor service instead of per-profile DSH plugin mounts', () => {
+    for (const rel of ['../Dockerfile', '../Dockerfile.mausbot']) {
+      const df = readFileSync(new URL(rel, import.meta.url), 'utf8')
+      expect(df).toContain('ARG WITH_OFM=1')
+      expect(df).toContain('ARG OFM_REF=v3.2.4')
+      expect(df).toContain('ofm-core.mjs')
+      expect(df).toContain('ofm-launcher.mjs')
+      // Never mount OFM as a per-profile DSH plugin inside the container skeletons.
+      expect(df).not.toContain('dsh plugin --profile acp-music add @ebony-vinyl/dsh-our-free-model')
+      expect(df).not.toContain('dsh plugin --profile agent add @ebony-vinyl/dsh-our-free-model')
+    }
+    for (const rel of ['../supervisord.conf', '../mausbot/supervisord.conf']) {
+      const sup = readFileSync(new URL(rel, import.meta.url), 'utf8')
+      expect(sup).toContain('[program:ofm]')
+      expect(sup).toContain('node /opt/agent/ofm-launcher.mjs --serve')
+    }
   })
 })

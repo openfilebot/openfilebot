@@ -16,6 +16,7 @@
  */
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { DEFAULT_OFM_PORT, isOfmEnabled } from '../ofm-core.mjs';
 
 function safeRead(path) {
   try {
@@ -63,17 +64,27 @@ export function isLoopbackUrl(rawUrl) {
   }
 }
 
-export function evaluateModelCheck({ env, modelEnv, ombErrLog }) {
+export function evaluateModelCheck({ env, modelEnv, ombErrLog, ofmHealthOk }) {
   const baseUrl = env.MODEL_BASE_URL || modelEnv.MODEL_BASE_URL || '';
   const modelId = env.MODEL_ID || modelEnv.MODEL_ID || '';
   const hasKey = Boolean(env.MODEL_API_KEY || modelEnv.MODEL_API_KEY);
+  const ofmActive = isOfmEnabled(env) || (!('ENABLE_OFM' in env) && isOfmEnabled(modelEnv));
   const unavailableHits = (String(ombErrLog || '').match(/model-unavailable/gi) || []).length;
 
   if (!baseUrl || !modelId) {
     return {
       status: 'error',
       summary: 'Model is not configured.',
-      nextAction: 'Recreate the container with MODEL_BASE_URL, MODEL_ID, and MODEL_API_KEY.',
+      nextAction: 'Recreate the container with MODEL_BASE_URL, MODEL_ID, and MODEL_API_KEY — or pass -e ENABLE_OFM=1 for zero-key Our Free Model onboarding.',
+    };
+  }
+  if (ofmActive && ofmHealthOk === false) {
+    return {
+      status: 'error',
+      summary: `Our Free Model (OFM) opt-in is enabled (${modelId}), but the local OFM gateway is unreachable.`,
+      nextAction: 'Inspect /data/logs/ofm.err.log and supervisorctl status ofm.',
+      modelId,
+      ofm: true,
     };
   }
   if (!hasKey) {
@@ -82,20 +93,27 @@ export function evaluateModelCheck({ env, modelEnv, ombErrLog }) {
       summary: `Model ${modelId} is configured, but no API key was detected.`,
       nextAction: 'Set MODEL_API_KEY if your endpoint requires authentication.',
       modelId,
+      ...(ofmActive ? { ofm: true } : {}),
     };
   }
   if (unavailableHits > 0) {
     return {
       status: 'warn',
-      summary: `Model ${modelId} configured, but OpenMausBot logged ${unavailableHits} "model-unavailable" error(s).`,
-      nextAction: 'Verify your model endpoint is reachable and your API key is valid.',
+      summary: `Model ${modelId}${ofmActive ? ' (Our Free Model opt-in)' : ''} configured, but OpenMausBot logged ${unavailableHits} "model-unavailable" error(s).`,
+      nextAction: ofmActive
+        ? 'Check /data/logs/ofm.err.log or free-pool quota limits; consider setting MODEL_ID or switching to a dedicated key for autonomous patrols.'
+        : 'Verify your model endpoint is reachable and your API key is valid.',
       modelId,
+      ...(ofmActive ? { ofm: true } : {}),
     };
   }
   return {
     status: 'ok',
-    summary: `Model ready (${modelId}).`,
+    summary: ofmActive
+      ? `Model ready (${modelId} via local Our Free Model loopback gateway).`
+      : `Model ready (${modelId}).`,
     modelId,
+    ...(ofmActive ? { ofm: true } : {}),
   };
 }
 
@@ -260,8 +278,22 @@ export async function runFlightCheck(deps = {}) {
     prowlarrError = err instanceof Error ? err.message : String(err);
   }
 
+  let ofmHealthOk;
+  const ofmActive = isOfmEnabled(env) || (!('ENABLE_OFM' in env) && isOfmEnabled(modelEnv));
+  if (ofmActive) {
+    const ofmPort = Number(env.OFM_PORT || modelEnv.OFM_PORT || DEFAULT_OFM_PORT) || DEFAULT_OFM_PORT;
+    try {
+      const res = await fetchFn(`http://127.0.0.1:${ofmPort}/health`, {
+        signal: AbortSignal.timeout(3000),
+      });
+      ofmHealthOk = Boolean(res?.ok);
+    } catch {
+      ofmHealthOk = false;
+    }
+  }
+
   const checks = {
-    model: evaluateModelCheck({ env, modelEnv, ombErrLog }),
+    model: evaluateModelCheck({ env, modelEnv, ombErrLog, ofmHealthOk }),
     indexers: evaluateIndexersCheck({ indexers, prowlarrError, setupLog }),
     wallets: evaluateWalletsCheck({ fleetWallets }),
     pairing: evaluatePairingCheck({ env, ombErrLog }),

@@ -241,8 +241,23 @@ reconcile_one_profile() {
 mkdir -p /data/logs /data/keys /data/downloads /data/downloads/torrents \
   /data/home /data/observatory /data/observatory/domains \
   /data/prowlarr /data/gazelle /data/home/.config/qBittorrent \
-  /data/haven-aol /data/synapse /data/domains \
+  /data/haven-aol /data/synapse /data/domains /data/ofm \
   "$OMB_DATA_DIR" /data/openmausbot-home
+
+# Optional Our Free Model (OFM) shared standalone loopback gateway (`ENABLE_OFM=1`).
+# Off by default; when enabled, pre-seeds `/data/ofm/settings.json` (0600,
+# managed distribution, loopback-only) and populates MODEL_BASE_URL, MODEL_ID,
+# and MODEL_API_KEY (forwardKey) across all 5 domain harnesses unless overridden.
+case "$(printf '%s' "${ENABLE_OFM:-}" | tr '[:upper:]' '[:lower:]')" in
+  1|true|yes|on)
+    if [ ! -f "${OFM_CLI_PATH:-/opt/ofm/packages/standalone/cli.mjs}" ]; then
+      echo "entrypoint: ENABLE_OFM=1 requested, but /opt/ofm is not installed in this image (built with WITH_OFM=0)" >&2
+      exit 3
+    fi
+    eval "$(node /opt/agent/ofm-launcher.mjs --print-env)"
+    log "Our Free Model (OFM) opt-in enabled -> ${MODEL_BASE_URL} (model: ${MODEL_ID})"
+    ;;
+esac
 
 if [ -n "${MODEL_BASE_URL:-}" ] && [ -z "${MODEL_ID:-}" ]; then
   echo "entrypoint: MODEL_BASE_URL is set, so MODEL_ID is also required" >&2
@@ -393,7 +408,7 @@ for dom in $ACTIVE_DOMAINS_SPACE; do
   chown maus:maus "/data/downloads/$dom"
 done
 chown -R maus:maus /data/logs /data/keys /data/dsh /data/domains /data/home \
-  /data/observatory /data/prowlarr /data/gazelle /data/haven-aol /data/synapse \
+  /data/observatory /data/prowlarr /data/gazelle /data/haven-aol /data/synapse /data/ofm \
   "$OMB_DATA_DIR" /data/openmausbot-home
 
 if [ -f /opt/playbooks/harold/bot.md ]; then

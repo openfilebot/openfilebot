@@ -125,7 +125,7 @@ jobs:
               docker exec smoke curl -i -sS --max-time 5 http://127.0.0.1:8799/api/health 2>&1 || true
               echo ""
               for f in openmausbot.err.log openmausbot.log bot-focus.err.log bot-focus.log \
-                       dashboard.err.log prowlarr.err.log qbittorrent.err.log setup-indexers.err.log; do
+                       ofm.err.log ofm.log dashboard.err.log prowlarr.err.log qbittorrent.err.log setup-indexers.err.log; do
                 if docker exec smoke test -s "/data/logs/$f" 2>/dev/null; then
                   echo "=== /data/logs/$f ==="
                   docker exec smoke tail -n 80 "/data/logs/$f" 2>&1 || true
@@ -318,7 +318,7 @@ jobs:
               docker exec smoke-arm64 curl -i -sS --max-time 5 http://127.0.0.1:8799/api/health 2>&1 || true
               echo ""
               for f in openmausbot.err.log openmausbot.log bot-focus.err.log bot-focus.log \
-                       dashboard.err.log prowlarr.err.log qbittorrent.err.log setup-indexers.err.log; do
+                       ofm.err.log ofm.log dashboard.err.log prowlarr.err.log qbittorrent.err.log setup-indexers.err.log; do
                 if docker exec smoke-arm64 test -s "/data/logs/$f" 2>/dev/null; then
                   echo "=== /data/logs/$f ==="
                   docker exec smoke-arm64 tail -n 60 "/data/logs/$f" 2>&1 || true

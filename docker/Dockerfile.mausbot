@@ -72,9 +72,47 @@ COPY docker/mausbot/agent.package.json /opt/agent/package.json
 RUN cd /opt/agent && npm i --omit=dev --no-audit --no-fund \
     && npm cache clean --force
 
+# Optional Our Free Model (dsh-our-free-model, OFM) standalone loopback gateway
+# + pinned Bun runtime (used by OFM's OpenCode free lane). Baked in by default
+# (`ARG WITH_OFM=1`) and strictly dormant at runtime unless `-e ENABLE_OFM=1`:
+# runs ONE shared loopback process (`127.0.0.1:18900`, `OFM_HOME=/data/ofm`)
+# instead of 5× per-domain DSH plugin mounts. Pass `--build-arg WITH_OFM=0`
+# for a slimmer image without Bun or `/opt/ofm`.
+ARG WITH_OFM=1
+ARG OFM_REPO=https://github.com/Ebony-Vinyl/dsh-our-free-model.git
+ARG OFM_REF=v3.2.4
+ARG BUN_VERSION=1.4.5
+ARG BUN_SHA256_AMD64=94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb
+ARG BUN_SHA256_ARM64=18656a3bf0ea5641f5796ae4213b75255579a70a0fded2f337933785568cdf84
+RUN if [ "${WITH_OFM}" = "1" ]; then \
+      case "${TARGETARCH}" in \
+        amd64) BUN_ASSET="bun-linux-x64.zip"; BUN_SHA256="${BUN_SHA256_AMD64}" ;; \
+        arm64) BUN_ASSET="bun-linux-aarch64.zip"; BUN_SHA256="${BUN_SHA256_ARM64}" ;; \
+        *) echo "Unsupported architecture for Bun: ${TARGETARCH}" && exit 1 ;; \
+      esac \
+      && curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors \
+           -o /tmp/bun.zip \
+           "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/${BUN_ASSET}" \
+      && echo "${BUN_SHA256}  /tmp/bun.zip" | sha256sum -c - \
+      && unzip -q /tmp/bun.zip -d /tmp/bun-unpack \
+      && install -m 0755 /tmp/bun-unpack/*/bun /usr/local/bin/bun \
+      && rm -rf /tmp/bun.zip /tmp/bun-unpack \
+      && bun --version \
+      && curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors \
+           --connect-timeout 30 --max-time 180 \
+           -o /tmp/ofm.tar.gz \
+           "https://codeload.github.com/Ebony-Vinyl/dsh-our-free-model/tar.gz/${OFM_REF}" \
+      && mkdir -p /opt/ofm \
+      && tar -xzf /tmp/ofm.tar.gz -C /opt/ofm --strip-components=1 \
+      && rm -f /tmp/ofm.tar.gz \
+      && chmod -R a+rX /opt/ofm \
+      && node --check /opt/ofm/packages/standalone/cli.mjs; \
+    fi
+
 # Shared key/indexer helpers + MausBot GUI variant scripts/configs.
 # Strip CR from shell scripts so Windows checkouts never break shebangs.
 COPY docker/keys.mjs docker/haven-fund.mjs docker/setup-indexers.mjs \
+     docker/ofm-core.mjs docker/ofm-launcher.mjs \
      docker/mausbot/domains.mjs \
      docker/mausbot/entrypoint.sh docker/mausbot/supervisord.conf \
      docker/mausbot/profile.acp.patch.yml docker/mausbot/profile.acp.music.patch.yml \
@@ -93,6 +131,7 @@ RUN sed -i 's/\r$//' \
       /opt/agent/dsh-acp-wrapper.sh /opt/agent/mausbot-pair.sh \
       /opt/agent/haven-fund.mjs \
       /opt/agent/flight-check.mjs \
+      /opt/agent/ofm-launcher.mjs \
     && ln -sfn /opt/agent/haven-fund.mjs /usr/local/bin/haven-fund \
     && ln -sfn /opt/agent/flight-check.mjs /usr/local/bin/haven-flight-check \
     && sh -n /opt/agent/entrypoint.sh \
@@ -234,8 +273,9 @@ RUN CORE_PLUGINS="/opt/stack/dsh-exactly-once /opt/stack/dsh-wallet /opt/stack/d
             dsh --profile "acp-$dom" --patch /opt/agent/profile.acp.patch.yml --dump-config > /dev/null; \
        done \
     && rm -f /tmp/music.patch.yml \
-    && node --input-type=module -e "await import('/opt/stack/dsh-wallet/lib/index.js'); await import('/opt/stack/dsh-geo/lib/index.js'); await import('/opt/stack/dsh-tool-gazelle/lib/index.js'); await import('/opt/stack/dsh-tool-simkl/lib/index.js'); await import('/opt/stack/dsh-tool-tag/lib/index.js'); await import('/opt/stack/dsh-tool-stepmania/lib/index.js'); await import('/opt/stack/dsh-tool-download/lib/index.js'); await import('/opt/stack/dsh-observatory/lib/index.js'); await import('/opt/stack/dsh-exactly-once/lib/index.js'); await import('/opt/stack/dsh-agent-herald/lib/index.js'); await import('/opt/agent/domains.mjs'); await import('/opt/agent/haven-fund.mjs'); await import('/opt/agent/seed-openmausbot-core.mjs'); await import('/opt/agent/bot-focus-core.mjs'); await import('/opt/agent/acp-stdout-guard.mjs'); console.log('mausbot multi-domain stack import gate: OK')" \
+    && node --input-type=module -e "await import('/opt/stack/dsh-wallet/lib/index.js'); await import('/opt/stack/dsh-geo/lib/index.js'); await import('/opt/stack/dsh-tool-gazelle/lib/index.js'); await import('/opt/stack/dsh-tool-simkl/lib/index.js'); await import('/opt/stack/dsh-tool-tag/lib/index.js'); await import('/opt/stack/dsh-tool-stepmania/lib/index.js'); await import('/opt/stack/dsh-tool-download/lib/index.js'); await import('/opt/stack/dsh-observatory/lib/index.js'); await import('/opt/stack/dsh-exactly-once/lib/index.js'); await import('/opt/stack/dsh-agent-herald/lib/index.js'); await import('/opt/agent/ofm-core.mjs'); await import('/opt/agent/domains.mjs'); await import('/opt/agent/haven-fund.mjs'); await import('/opt/agent/seed-openmausbot-core.mjs'); await import('/opt/agent/bot-focus-core.mjs'); await import('/opt/agent/acp-stdout-guard.mjs'); console.log('mausbot multi-domain stack import gate: OK')" \
     && node --check /opt/agent/seed-openmausbot.mjs && node --check /opt/agent/bot-focus.mjs \
+    && node --check /opt/agent/ofm-core.mjs && node --check /opt/agent/ofm-launcher.mjs \
     && node --check /opt/agent/domains.mjs && node --check /opt/agent/haven-fund.mjs \
     && node --check /opt/agent/seed-openmausbot-core.mjs \
     && node --check /opt/agent/bot-focus-core.mjs \

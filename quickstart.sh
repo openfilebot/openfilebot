@@ -3,7 +3,25 @@ set -euo pipefail
 # quickstart.sh — one-shot get-started for dsh-haven web3 agent
 # Up-to-date with 02ca906 (xmtp unblock deliveries, wallet-tools minimal prepare) + 94e6ebf/84c1720 + persona generic wallet_info
 # Builds, tests, starts xmtp-prod (0ddc475555c17970da3bb476f4dfe2ab7f76c9829df42341538b1feb017f90aa / 0xa85dD3FbD8C2c831Ef156036F14638CcFf03b44e, production), spits Convos QR + wallet
-# Usage: bash quickstart.sh  (or: MUSE_SPARK_API_KEY=... bash quickstart.sh)
+# Usage:
+#   MUSE_SPARK_API_KEY=... bash quickstart.sh
+#   bash quickstart.sh --free                 # opt in to Our Free Model (@ebony-vinyl/dsh-our-free-model, zero API key)
+#   ENABLE_OFM=1 bash quickstart.sh           # env equivalent of --free
+
+USE_OFM=0
+case "$(printf '%s' "${ENABLE_OFM:-}" | tr '[:upper:]' '[:lower:]')" in
+  1|true|yes|on) USE_OFM=1 ;;
+esac
+for arg in "$@"; do
+  case "$arg" in
+    --free|--ofm) USE_OFM=1 ;;
+    -h|--help)
+      echo "Usage: [MUSE_SPARK_API_KEY=<key>] bash quickstart.sh [--free]"
+      echo "  --free, --ofm   Opt in to Our Free Model (@ebony-vinyl/dsh-our-free-model) for zero-key onboarding"
+      exit 0
+      ;;
+  esac
+done
 
 # Prefer persisted key from bashrc/credentials so a stale shell env doesn't keep an old revoked key
 set +u
@@ -20,8 +38,10 @@ if [ -f "$HOME/.dsh/.credentials.yaml" ]; then
 fi
 unset _CRED_KEY 2>/dev/null || true
 
-if [ -z "${MUSE_SPARK_API_KEY:-}" ]; then
-  echo "MUSE_SPARK_API_KEY is required. Get one from Muse Spark and run: MUSE_SPARK_API_KEY=<your-key> bash quickstart.sh" >&2
+if [ "$USE_OFM" != "1" ] && [ -z "${MUSE_SPARK_API_KEY:-}" ]; then
+  echo "MUSE_SPARK_API_KEY is required (or pass --free / ENABLE_OFM=1 to opt in to Our Free Model)." >&2
+  echo "  With Muse Spark: MUSE_SPARK_API_KEY=<your-key> bash quickstart.sh" >&2
+  echo "  Zero-key opt-in: bash quickstart.sh --free" >&2
   exit 1
 fi
 
@@ -158,6 +178,55 @@ cd "$STACK/../dsh-arr/dsh-tool-download" && npx tsdown 2>&1 | grep -E "Build com
 cd "$STACK" && npx vitest run 2>&1 | grep -E "Test Files|Tests"
 
 echo ""
+if [ "$USE_OFM" = "1" ]; then
+  echo "== Opt-in: Enabling Our Free Model (OFM) on profile $PROFILE =="
+  echo "NOTE: Third-party free pools (OpenCode / Kilo) have upstream privacy policies and rate limits; hot wallet addresses/tool outputs enter LLM context."
+  DSH_CLI_BIN="${DSH_CLI_BIN:-/root/deepseek-harness/apps/cli/lib/bin.js}"
+  OFM_SPEC="${OFM_PACKAGE_SPEC:-@ebony-vinyl/dsh-our-free-model}"
+  if [ -d "$STACK/../dsh-our-free-model" ] && [ -z "${OFM_PACKAGE_SPEC:-}" ]; then
+    OFM_SPEC="$STACK/../dsh-our-free-model"
+  fi
+  if ! command -v bun >/dev/null 2>&1; then
+    echo "WARNING: 'bun' was not found on PATH — OFM's OpenCode free lane requires Bun (https://bun.sh); Kilo free pool and configured keys remain usable." >&2
+  fi
+  if [ -f "$DSH_CLI_BIN" ] && [ -x "$OWS_NODE_BIN" ]; then
+    "$OWS_NODE_BIN" "$DSH_CLI_BIN" plugin --profile "$PROFILE" add "$OFM_SPEC"
+  elif command -v dsh >/dev/null 2>&1; then
+    dsh plugin --profile "$PROFILE" add "$OFM_SPEC"
+  else
+    echo "Cannot locate dsh CLI to install $OFM_SPEC into profile $PROFILE" >&2
+    exit 1
+  fi
+  # Pre-seed managed distribution + disclaimerAck=3 so headless runs stay non-interactive and never self-mutate.
+  OFM_DATA_DIR="${DSH_HOME:-$HOME/.dsh}/our-free-model"
+  mkdir -p "$OFM_DATA_DIR"
+  python3 - "$OFM_DATA_DIR/settings.json" <<'PYEOF'
+import json, os, sys
+path = sys.argv[1]
+data = {}
+if os.path.exists(path):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            loaded = json.load(f)
+            if isinstance(loaded, dict):
+                data = loaded
+    except Exception:
+        data = {}
+data["distribution"] = "managed"
+data["updateCheckHours"] = 0
+data["autoReloadWatch"] = False
+if not isinstance(data.get("disclaimerAck"), int) or data.get("disclaimerAck", 0) < 3:
+    data["disclaimerAck"] = 3
+tmp = f"{path}.{os.getpid()}.tmp"
+fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w", encoding="utf-8") as f:
+    json.dump(data, f, indent=2)
+    f.write("\n")
+os.replace(tmp, path)
+PYEOF
+  export MUSE_SPARK_API_KEY="${MUSE_SPARK_API_KEY:-ofm-free-lane-opt-in}"
+fi
+
 echo "== Starting $PROFILE (inbox 0ddc475555c17970da3bb476f4dfe2ab7f76c9829df42341538b1feb017f90aa / 0xa85dD3FbD8C2c831Ef156036F14638CcFf03b44e) =="
 pkill -f "xmtp-prod" 2>/dev/null || true
 sleep 2

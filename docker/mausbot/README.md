@@ -43,13 +43,17 @@ The phone app error **"Couldn't reach your computer"** means it cannot connect t
 ## Model options
 
 - **Any OpenAI-compatible endpoint (`spark` provider)**: pass `MODEL_BASE_URL` and `MODEL_ID`. `MODEL_API_KEY` is optional — local servers such as LM Studio need no key and get a harmless placeholder. `MODEL_API_PROTOCOL` defaults to `openai-completions` (`openai-responses` / `anthropic-messages` also accepted).
+- **Zero-key Our Free Model opt-in (`ENABLE_OFM=1`)**: pass `-e ENABLE_OFM=1` (off by default). Starts **one shared loopback OFM standalone gateway** (`127.0.0.1:18900`, persistent `/data/ofm`, `distribution: "managed"`, + pinned Bun runtime) shared across all 5 domain `acp-<domain>` harnesses, defaulting to `combo:recommended-free` (override with `OFM_MODEL_ID` or `MODEL_ID`). Because hot wallet addresses and tool outputs appear in LLM context and free pools carry upstream privacy/rate-limit policies, OFM stays strictly dormant unless `ENABLE_OFM=1` is passed.
 - **DeepSeek API directly**: omit `MODEL_BASE_URL` and pass `-e DEEPSEEK_API_KEY=sk-...`.
 - **Configure in GUI**: omit model env vars, boot with `-e ACCEPT_HOT_WALLET_RISK=yes`, and add providers under **Settings → AI → Providers**.
 
 | Env | Meaning | Default |
 |---|---|---|
-| `MODEL_BASE_URL` | OpenAI-compatible base URL (enables `spark`) | unset → native DeepSeek |
-| `MODEL_ID` | Model id served by that endpoint | required with `MODEL_BASE_URL` |
+| `ENABLE_OFM` | Opt in (`1` / `true`) to shared local Our Free Model gateway (`127.0.0.1:18900`) | `0` (strictly off) |
+| `OFM_MODEL_ID` | Default OFM model or combo when `ENABLE_OFM=1` and `MODEL_ID` is unset | `combo:recommended-free` |
+| `OFM_PORT` | Loopback port for the shared OFM standalone gateway | `18900` |
+| `MODEL_BASE_URL` | OpenAI-compatible base URL (enables `spark`) | unset → native DeepSeek (or `http://127.0.0.1:18900/v1` when `ENABLE_OFM=1`) |
+| `MODEL_ID` | Model id served by that endpoint | required with `MODEL_BASE_URL` (`combo:recommended-free` when `ENABLE_OFM=1`) |
 | `MODEL_API_KEY` | Bearer key; optional for local endpoints | `local-endpoint-no-key` |
 | `MODEL_API_PROTOCOL` | pi-ai API family | `openai-completions` |
 | `MODEL_CONTEXT_WINDOW` | Context window DSH should assume | `131072` |
@@ -96,6 +100,7 @@ Environment lives in the container config, not the `/data` volume — re-pass th
 | `8787` | Observatory read-only status & spend dashboard | Optional (`-p 8787:8787`) |
 | `9696` | Prowlarr indexer bridge (`127.0.0.1` only) | **Do not `-p`** |
 | `8080` | qBittorrent WebUI (`127.0.0.1` only) | **Do not `-p`** |
+| `18900` | Our Free Model gateway (`127.0.0.1` only, active only when `ENABLE_OFM=1`) | **Do not `-p`** |
 
 For phone/other-device pairing, publish `8799` on the host LAN interface and set `-e OMB_PUBLIC_URL=http://<your-lan-ip>:8799` (http is accepted for private addresses). In bridge mode `OMB_LAN=1` alone advertises the container's own `172.x` address, which a phone cannot reach — use `OMB_PUBLIC_URL` instead. With `--network host` (Linux Docker), `OMB_LAN=1` works and uses the host's real private address.
 

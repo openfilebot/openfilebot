@@ -12,8 +12,9 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # OS binaries: torrent clients, media, QR, supervision. libicu72 for the
 # self-contained Prowlarr build on slim. python3-mutagen writes the ID3
 # CHAP/CTOC chapters ffmpeg cannot emit into MP3 (process.md §1 step 2).
+# unzip is used when installing the pinned Bun runtime for optional OFM.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      ca-certificates curl git xz-utils \
+      ca-certificates curl git unzip xz-utils \
       libicu72 \
       qbittorrent-nox \
       ffmpeg qrencode supervisor \
@@ -52,6 +53,35 @@ COPY docker/agent.package.json /opt/agent/package.json
 RUN cd /opt/agent && npm i --omit=dev --no-audit --no-fund \
     && npm cache clean --force
 
+# Optional Our Free Model (dsh-our-free-model, OFM) standalone loopback gateway
+# + pinned Bun runtime (used by OFM's OpenCode free lane). Baked in by default
+# (`ARG WITH_OFM=1`) and strictly dormant at runtime unless `-e ENABLE_OFM=1`.
+# Pass `--build-arg WITH_OFM=0` for a slimmer image without Bun or `/opt/ofm`.
+ARG WITH_OFM=1
+ARG OFM_REPO=https://github.com/Ebony-Vinyl/dsh-our-free-model.git
+ARG OFM_REF=v3.2.4
+ARG BUN_VERSION=1.4.5
+ARG BUN_SHA256_AMD64=94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb
+ARG BUN_SHA256_ARM64=18656a3bf0ea5641f5796ae4213b75255579a70a0fded2f337933785568cdf84
+RUN if [ "${WITH_OFM}" = "1" ]; then \
+      case "${TARGETARCH}" in \
+        amd64) BUN_ASSET="bun-linux-x64.zip"; BUN_SHA256="${BUN_SHA256_AMD64}" ;; \
+        arm64) BUN_ASSET="bun-linux-aarch64.zip"; BUN_SHA256="${BUN_SHA256_ARM64}" ;; \
+        *) echo "Unsupported architecture for Bun: ${TARGETARCH}" && exit 1 ;; \
+      esac \
+      && curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors \
+           -o /tmp/bun.zip \
+           "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/${BUN_ASSET}" \
+      && echo "${BUN_SHA256}  /tmp/bun.zip" | sha256sum -c - \
+      && unzip -q /tmp/bun.zip -d /tmp/bun-unpack \
+      && install -m 0755 /tmp/bun-unpack/*/bun /usr/local/bin/bun \
+      && rm -rf /tmp/bun.zip /tmp/bun-unpack \
+      && bun --version \
+      && git clone -q --depth 1 --branch "${OFM_REF}" "${OFM_REPO}" /opt/ofm \
+      && rm -rf /opt/ofm/.git \
+      && node --check /opt/ofm/packages/standalone/cli.mjs; \
+    fi
+
 # Agent scripts + profile user layer + supervisor tree.
 # Strip CR from shell scripts: a Windows checkout (core.autocrlf / OneDrive)
 # rewrites them to CRLF, which makes the shebang `#!/bin/sh\r` unresolvable
@@ -59,12 +89,15 @@ RUN cd /opt/agent && npm i --omit=dev --no-audit --no-fund \
 # Normalising here keeps the build correct regardless of host git settings.
 COPY docker/keys.mjs docker/entrypoint.sh docker/convos-qr.sh \
      docker/setup-indexers.mjs docker/profile.patch.yml \
+     docker/ofm-core.mjs docker/ofm-launcher.mjs \
      docker/mausbot/no-body-timeout.cjs \
      docker/supervisord.conf /opt/agent/
 RUN sed -i 's/\r$//' /opt/agent/entrypoint.sh /opt/agent/convos-qr.sh \
-    && chmod +x /opt/agent/entrypoint.sh /opt/agent/convos-qr.sh \
+    && chmod +x /opt/agent/entrypoint.sh /opt/agent/convos-qr.sh /opt/agent/ofm-launcher.mjs \
     && sh -n /opt/agent/entrypoint.sh \
-    && sh -n /opt/agent/convos-qr.sh
+    && sh -n /opt/agent/convos-qr.sh \
+    && node --check /opt/agent/ofm-core.mjs \
+    && node --check /opt/agent/ofm-launcher.mjs
 
 # Web3 agent stack workspace root (for in-image install + build).
 COPY package.json pnpm-workspace.yaml tsconfig.base.json .npmrc /opt/stack/

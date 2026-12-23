@@ -55,7 +55,22 @@ refresh_profile_patch() {
   fi
 }
 
-mkdir -p /data/logs /data/keys /data/downloads /data/xmtp /data/home /data/haven-aol /data/synapse /data/gazelle
+mkdir -p /data/logs /data/keys /data/downloads /data/xmtp /data/home /data/haven-aol /data/synapse /data/gazelle /data/ofm
+
+# Optional Our Free Model (OFM) standalone loopback gateway (`ENABLE_OFM=1`).
+# Off by default; when enabled, pre-seeds `/data/ofm/settings.json` (0600,
+# managed distribution, loopback-only) and populates MODEL_BASE_URL, MODEL_ID,
+# and MODEL_API_KEY (forwardKey) on every boot unless explicitly overridden.
+case "$(printf '%s' "${ENABLE_OFM:-}" | tr '[:upper:]' '[:lower:]')" in
+  1|true|yes|on)
+    if [ ! -f "${OFM_CLI_PATH:-/opt/ofm/packages/standalone/cli.mjs}" ]; then
+      echo "entrypoint: ENABLE_OFM=1 requested, but /opt/ofm is not installed in this image (built with WITH_OFM=0)" >&2
+      exit 3
+    fi
+    eval "$(node /opt/agent/ofm-launcher.mjs --print-env)"
+    log "Our Free Model (OFM) opt-in enabled -> ${MODEL_BASE_URL} (model: ${MODEL_ID})"
+    ;;
+esac
 
 # Identity of the image's profile skeleton (dsh CLI version + stack lockfile +
 # skeleton manifest), written by the Dockerfile, and the id last installed
@@ -163,7 +178,7 @@ EOF
   for v in MODEL_BASE_URL MODEL_ID; do
     eval "val=\${$v:-}"
     if [ -z "$val" ]; then
-      echo "entrypoint: $v is required (the user provides baseURL + model id)" >&2
+      echo "entrypoint: $v is required (provide MODEL_BASE_URL + MODEL_ID, or opt in to Our Free Model with -e ENABLE_OFM=1)" >&2
       exit 3
     fi
   done
@@ -264,6 +279,11 @@ fi
 
 export PROWLARR_API_KEY
 PROWLARR_API_KEY=$(cat /data/keys/prowlarr.key)
+# Ensure MODEL_API_KEY placeholder is set on subsequent restarts for keyless local endpoints.
+if [ -n "${MODEL_BASE_URL:-}" ] && [ -z "${MODEL_API_KEY:-}" ]; then
+  MODEL_API_KEY='local-endpoint-no-key'
+  export MODEL_API_KEY
+fi
 refresh_profile_install
 refresh_profile_patch
 validate_refresh

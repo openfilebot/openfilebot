@@ -17,6 +17,7 @@
  */
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { DEFAULT_OFM_MODEL_ID, DEFAULT_OFM_PORT, buildOfmBaseUrl, isOfmEnabled } from '../ofm-core.mjs';
 import { resolveActiveDomains } from './domains.mjs';
 
 export const DEFAULT_DSH_WRAPPER = '/opt/agent/dsh-acp-wrapper.sh';
@@ -24,6 +25,10 @@ export const DEFAULT_DSH_HOME = '/data/dsh';
 export const DEFAULT_DOMAINS_ROOT = '/data/domains';
 
 const MODEL_ENV_KEYS = [
+  'ENABLE_OFM',
+  'OFM_HOME',
+  'OFM_PORT',
+  'OFM_MODEL_ID',
   'MODEL_BASE_URL',
   'MODEL_ID',
   'MODEL_API_KEY',
@@ -78,8 +83,13 @@ export function writeModelEnv(filePath, env = process.env) {
  */
 export function resolveDefaultModelId(env = process.env) {
   const persisted = readPersistedModelEnv(String(env.MODEL_ENV_FILE ?? '').trim() || '/data/keys/model.env');
-  const baseUrl = String(env.MODEL_BASE_URL ?? persisted.MODEL_BASE_URL ?? '').trim();
-  const modelId = String(env.MODEL_ID ?? persisted.MODEL_ID ?? '').trim();
+  const ofmEnabled = isOfmEnabled(env) || (!('ENABLE_OFM' in env) && isOfmEnabled(persisted));
+  const ofmPort = Number(env.OFM_PORT ?? persisted.OFM_PORT ?? DEFAULT_OFM_PORT) || DEFAULT_OFM_PORT;
+  const ofmModel = String(env.OFM_MODEL_ID ?? persisted.OFM_MODEL_ID ?? '').trim() || DEFAULT_OFM_MODEL_ID;
+  const baseUrl = String(env.MODEL_BASE_URL ?? persisted.MODEL_BASE_URL ?? '').trim()
+    || (ofmEnabled ? buildOfmBaseUrl(ofmPort) : '');
+  const modelId = String(env.MODEL_ID ?? persisted.MODEL_ID ?? '').trim()
+    || (ofmEnabled ? ofmModel : '');
   if (baseUrl) {
     return `spark/${modelId || 'default'}`;
   }

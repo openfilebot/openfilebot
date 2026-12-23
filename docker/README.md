@@ -30,6 +30,22 @@ podman run -d --name openfilebot \
 podman logs -f openfilebot   # instantiation summary, then services, then the QR
 ```
 
+### Zero-key opt-in: Our Free Model (`ENABLE_OFM=1`)
+
+Both `openfilebot` and `openfilebot-mausbot` bake in an **optional, default-off** [Our Free Model (`dsh-our-free-model`)](https://github.com/Ebony-Vinyl/dsh-our-free-model) standalone loopback gateway (`127.0.0.1:18900`, `/data/ofm/settings.json` mode `0600`, `distribution: "managed"`, + pinned `bun` runtime for the OpenCode free lane). When `-e ENABLE_OFM=1` is passed, `MODEL_BASE_URL`, `MODEL_ID` (default `combo:recommended-free` pre-commit fallback chain), and `MODEL_API_KEY` (the local `forwardKey`) are wired automatically:
+
+```sh
+podman run -d --name openfilebot \
+  -v agent-data:/data \
+  -e ACCEPT_HOT_WALLET_RISK=yes \
+  -e ENABLE_OFM=1 \
+  openfilebot:latest
+```
+
+- **Default OFF**: OFM makes zero network requests and runs no background timers unless `ENABLE_OFM=1` is set.
+- **Privacy & rate-limit posture**: Hot wallet addresses and tool outputs enter LLM context; third-party free pools (e.g. Kilo free pool, OpenCode free lane) carry upstream logging/rate-limit policies, so use `ENABLE_OFM=1` for zero-key testnet onboarding and switch to a dedicated key/local model for heavy 6-hour autonomous patrols.
+- **Slim builds**: Pass `--build-arg WITH_OFM=0` when building `docker/Dockerfile` or `docker/Dockerfile.mausbot` to omit Bun and `/opt/ofm`.
+
 Publish the dashboard only:
 
 ```sh
@@ -122,7 +138,8 @@ reads are free).
 | `docker/entrypoint.sh` | risk gate → keys → profile → validate → profile install + layer refresh → supervisord |
 | `docker/keys.mjs` | EVM (viem) + ICP ed25519/principal + XMTP inbox derivation |
 | `docker/profile.patch.yml` | user patch layer: model, wallets, testnets, services |
-| `docker/supervisord.conf` | prowlarr, qbittorrent, setup, agent, QR |
+| `docker/ofm-core.mjs` / `docker/ofm-launcher.mjs` | optional `ENABLE_OFM=1` loopback Our Free Model gateway pre-seeder & supervisor wrapper |
+| `docker/supervisord.conf` | prowlarr, qbittorrent, ofm (dormant unless `ENABLE_OFM=1`), setup, agent, QR |
 | `docker/setup-indexers.mjs` | idempotent public-indexer setup for Prowlarr |
 | `docker/convos-qr.sh` | idempotent Convos invite + QR (never fails the boot) |
 | `/data` (volume) | keys, dsh home/profile, service data, downloads, logs |
@@ -178,9 +195,12 @@ docker build -f docker/Dockerfile.mausbot -t openfilebot-mausbot:latest .
 - **Model configuration**:
   - Pass `MODEL_BASE_URL` + `MODEL_ID` + `MODEL_API_KEY` for any
     OpenAI-compatible endpoint (`spark/<MODEL_ID>`), **or**
+  - Pass `-e ENABLE_OFM=1` to enable the single shared loopback **Our Free Model**
+    gateway (`127.0.0.1:18900`, `spark/combo:recommended-free`) across all 5 domain
+    harnesses with zero external API keys, **or**
   - Pass `-e DEEPSEEK_API_KEY=sk-...` (without `MODEL_BASE_URL`) to run against
     DeepSeek's official API directly, **or**
-  - Omit both and configure keys inside OpenMausBot **Settings → AI → Providers**.
+  - Omit all of them and configure keys inside OpenMausBot **Settings → AI → Providers**.
 - **LAN / remote pairing**: pass `-e OMB_PUBLIC_URL=http://<lan-ip>:8799` so
   printed pairing links and QR codes work from the OpenMausBot desktop/mobile
   apps on your local network (or Tailscale).

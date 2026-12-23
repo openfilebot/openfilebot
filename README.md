@@ -21,9 +21,17 @@ One-shot get-started (builds the stack, tests, starts `xmtp-prod`, spits QR + wa
 ```sh
 bash quickstart.sh
 # or: MUSE_SPARK_API_KEY=<your-key> bash quickstart.sh
+# or zero-key Our Free Model opt-in: bash quickstart.sh --free
 ```
 
 Spits `Invite URL: https://popup.convos.org/v2?i=...` + ANSI QR (`qrencode -t ANSIUTF8`) and wallet address (dynamic `wallet_info`→`ctx.wallet.address`). Also available: `./show-convos-qr.sh` / `./show-xmtp-qr.sh` for QR-only.
+
+To enable **[Our Free Model (OFM)](https://github.com/Ebony-Vinyl/dsh-our-free-model)** on any bare-metal DSH profile without an aggregate bundle (`--free` in `quickstart.sh` automates this with `distribution: "managed"`):
+
+```sh
+dsh plugin --profile <name> add @ebony-vinyl/dsh-our-free-model
+```
+*(Note: OFM is strictly opt-in; install [Bun](https://bun.sh) if you want the OpenCode free lane in addition to the Kilo free pool, and review upstream free-pool privacy policies before routing live wallet/treasury context.)*
 
 ## The packages
 
