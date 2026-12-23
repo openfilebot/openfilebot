@@ -44,7 +44,7 @@ RUN case "${TARGETARCH}" in \
 # Published CLIs (pinned) + pnpm for profile assembly. dsh gates every
 # plugin's @deepseek-ai/dsh-* peers against this runtime version at
 # `dsh plugin add` and profile boot, so this pin must equal the stack's peers.
-RUN npm i -g @deepseek-ai/dsh@0.3.0-rc.5 @xmtp/convos-cli@0.10.23 pnpm@12.30.1 \
+RUN npm i -g @deepseek-ai/dsh@0.4.0-alpha.1 @xmtp/convos-cli@0.10.23 pnpm@12.30.1 \
     && npm cache clean --force
 
 # Agent helper runtime: keys.mjs resolves these from sibling node_modules

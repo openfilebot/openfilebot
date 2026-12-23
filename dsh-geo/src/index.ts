@@ -60,7 +60,6 @@ export const name = 'geo'
 // cleanly even in profiles without `dsh-wallet` (same pattern as `exactlyOnce`
 // in `dsh-bankr-launch` / `dsh-storage-synapse`).
 export const inject = ['tools', 'credentials'] as const
-export const provide = 'geo'
 
 export interface Config {
   /** Credential reference naming the geo_agt_... key (optional for anonymous public reads). Never a raw token. */

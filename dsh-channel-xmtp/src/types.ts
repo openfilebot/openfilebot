@@ -50,7 +50,16 @@ export interface XmtpStatusEvent {
   readonly reason: string
 }
 
+/** The channel's public service face (`ctx.xmtpChannel`), provided at mount. */
+export interface XmtpChannelService {
+  /** Stop the channel (idempotent; also runs on plugin disposal). */
+  stop(): Promise<void>;
+}
+
 declare module '@deepseek-ai/cordis' {
+  interface Context {
+    xmtpChannel: XmtpChannelService;
+  }
   interface Events {
     /**
      * One inbound XMTP message passed the channel's filters (text-only, not

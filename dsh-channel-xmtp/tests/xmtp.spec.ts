@@ -39,6 +39,8 @@ import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import WalletRuntime from 'dsh-wallet'
 import type { CryptoAdapter, WalletKeySource } from 'dsh-wallet'
+import type { Context as CordisContext } from '@deepseek-ai/cordis'
+import type { XmtpChannelService } from '../src/types.ts'
 import * as channelXmtp from '../src/index.ts'
 import { deliveryPolicy, DELIVER_TIMEOUT_MS } from '../src/index.ts'
 import { internals } from '../src/xmtp.ts'
@@ -326,6 +328,7 @@ async function harness(config: Partial<channelXmtp.Config> = {}, options: { sess
   ctx.on('xmtp/outbound', event => void outbounds.push(event))
   // Ack disabled by default so send lists stay exact; ack tests opt in.
   await ctx.plugin(channelXmtp, { wallet: 'agent', env: 'dev', reconnectDelayMs: 0, busyAck: '', ...config })
+  latestCtx = ctx
   // The connect loop runs off the mount fiber; wait for the stream to attach.
   if (world.createFailures === 0) {
     await vi.waitFor(() => { expect(world.onValue).toBeDefined() })
@@ -343,9 +346,12 @@ async function harness(config: Partial<channelXmtp.Config> = {}, options: { sess
   return { ctx, world, wallet, llm, statuses, inbounds, outbounds, conversation, agent, catchUpReads }
 }
 
+/** Last mounted test context: the channel mounts once per harness(). */
+let latestCtx: CordisContext | undefined
+
 /** The mounted runtime's private state, for restart simulation. */
 function runtime(): any {
-  return channelXmtp.internalChannel.current as any
+  return (latestCtx as CordisContext).get('xmtpChannel') as XmtpChannelService & Record<string, unknown>
 }
 
 afterEach(() => {

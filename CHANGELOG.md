@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased — 2026-12-24
+
+- chore(deps): upgrade harness train to dsh 0.4.0-alpha.1 (cordis
+  4.2.2-alpha.3, schemastery 3.20.2-alpha.3)
+  - Bump every `@deepseek-ai/dsh-*` peer/devDependency, the
+    `@deepseek-ai/dsh` CLI pin (`Dockerfile`, `Dockerfile.mausbot`,
+    `native/README.md`), and `cordis`/`schemastery`. See
+    [`docs/dsh-0.4.0-upgrade.md`](docs/dsh-0.4.0-upgrade.md): the stack
+    never referenced the removed `@deepseek-ai/dsh-agent-tool-presentation`
+    selector, and the shipped base already mounts `tool-registry-native`
+    (enabled) with `tool-registry-ptc` disabled, so all tools stay direct
+    native calls and no scoped `PtcToolRegistry` is needed.
+  - `dsh-channel-xmtp`: expose the runtime as `ctx.xmtpChannel` via
+    `ctx.provide` instead of the module `internalChannel` singleton;
+    specs read it through `ctx.get`. `dsh-geo`: drop the non-standard
+    `provide` export (Loader four only; `ctx.provide` unchanged).
+  - Verified with `--dump-default-config` (native root enabled, PTC
+    disabled) and `pnpm build` / `pnpm typecheck` / `pnpm test`
+    (629/630; the one failure reads the `dsh-arr` sibling clone that CI
+    fetches, and passes once it is present).
+
 ## Unreleased — 2026-12-12
 
 - chore(deps): upgrade Synapse stack in `dsh-storage-synapse` —

@@ -1823,9 +1823,6 @@ class XmtpChannelRuntime {
   }
 }
 
-/** Test seam: the most recently mounted channel runtime. */
-export const internalChannel: { current: XmtpChannelRuntime | undefined } = { current: undefined }
-
 /**
  * Mount the channel: start the connect loop as a disposable effect.
  * @param ctx - Plugin context.
@@ -1833,12 +1830,9 @@ export const internalChannel: { current: XmtpChannelRuntime | undefined } = { cu
  */
 export function apply(ctx: Context, config: Config): void {
   const channel = new XmtpChannelRuntime(ctx, config)
-  internalChannel.current = channel
+  ctx.provide('xmtpChannel', channel)
   ctx.effect(() => {
     void channel.start()
-    return async () => {
-      if (internalChannel.current === channel) internalChannel.current = undefined
-      await channel.stop()
-    }
+    return () => channel.stop()
   })
 }
