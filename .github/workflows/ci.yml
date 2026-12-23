@@ -30,7 +30,7 @@ jobs:
             && git checkout -q FETCH_HEAD && cd ..
           git init -q dsh-arr && cd dsh-arr \
             && git remote add origin https://github.com/openfilebot/dsh-arr.git \
-            && git fetch -q --depth 1 origin d62a8f1fc5f41d408e92de7a2965d4818e621715 \
+            && git fetch -q --depth 1 origin 399d29fc1f70369b87b3efaed997cd0832086e99 \
             && git checkout -q FETCH_HEAD && cd ..
           # dsh-bankr-launch's @bankr/launch-sdk comes from npm (pinned
           # in its package.json) — no sibling clone needed.

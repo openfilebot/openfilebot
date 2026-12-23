@@ -190,7 +190,7 @@ COPY dsh-persona/ /opt/stack/dsh-persona/
 # resolve file:../dsh-arr/... only via the workspace install below; the
 # in-clone build resolves dsh-tool-download's file:../dsh-tool-prowlarr.
 ARG DSH_ARR_REPO=https://github.com/openfilebot/dsh-arr.git
-ARG DSH_ARR_REF=d62a8f1fc5f41d408e92de7a2965d4818e621715
+ARG DSH_ARR_REF=399d29fc1f70369b87b3efaed997cd0832086e99
 # Pre-build the clone (dsh-tool-download snapshots dsh-tool-prowlarr's lib/
 # via its file: dep), then copy all three sibling packages into /opt/stack
 # and join them to the stack workspace so pnpm installs their peers.
