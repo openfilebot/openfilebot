@@ -278,7 +278,7 @@ describe('synapse_pin through the executor (the harness natively pins)', () => {
       const result = await execute('synapse_pin', { path: file })
       expect(result.isError).toBe(false)
       expect(result.content).toEqual([{ type: 'text', text: `bafyfresh: pinned (provider filecoin, piece ${PIECE})` }])
-      expect((ctx.synapse as any).store).toHaveBeenCalledWith({ path: file }, expect.anything(), expect.any(Function))
+      expect((ctx.synapse as any).store).toHaveBeenCalledWith({ path: file }, expect.anything(), expect.any(Function), undefined)
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
