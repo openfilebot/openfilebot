@@ -28,9 +28,27 @@ export type Cid = string
  */
 export type StoreInput = Uint8Array | { path: string }
 
+export const HAVEN_DATA_SET_SOURCE = 'haven'
+
+/**
+ * Data-set metadata for a new Haven set (mirrors haven-cli synapse-wrapper).
+ * `source=haven` is fixed so Haven sets are findable across wallets; `gate`
+ * is the dynamic token contract gating this upload, so the Atlas can join
+ * Filecoin storage to the Arkiv gate by address. Ungated/invalid gates carry
+ * no `gate`. Only applies when a new set is created; ignored on reuse.
+ */
+export function havenDataSetMetadata(gate?: unknown): Record<string, string> {
+  const address = typeof gate === 'string' ? gate.trim().toLowerCase() : ''
+  return /^0x[0-9a-f]{40}$/.test(address)
+    ? { source: HAVEN_DATA_SET_SOURCE, gate: address }
+    : { source: HAVEN_DATA_SET_SOURCE }
+}
+
 export interface StoreOptions {
   onProgress?: ((event: unknown) => void) | undefined
   signal?: AbortSignal | undefined
+  /** Gate token contract (0x…) gating this upload; stamped as data-set metadata on new sets. */
+  gate?: string | undefined
   /** Optional precomputed 32-byte SHA-256 digest to avoid hashing a file twice. */
   digest?: Uint8Array | undefined
   /** Optional precomputed byte length paired with `digest`. */
@@ -932,11 +950,11 @@ export class FilecoinBackend {
     const { createHash } = await import('node:crypto')
     const res = await fbl.storeAsFbl(source, {
       storeLeaf: async bytes => await this.storeSingle(
-        bytes, new Uint8Array(createHash('sha256').update(bytes).digest()), bytes.length, { signal: opts?.signal }),
+        bytes, new Uint8Array(createHash('sha256').update(bytes).digest()), bytes.length, { signal: opts?.signal, gate: opts?.gate }),
       storeManifest: async (car, rootCidStr) => {
         const { CID } = await import('multiformats/cid')
         const stored = await this.uploadCar(
-          () => car, car.length, rootCidStr, { ...(opts?.signal ? { signal: opts.signal } : {}) }, CID.parse(rootCidStr))
+          () => car, car.length, rootCidStr, { ...(opts?.signal ? { signal: opts.signal } : {}), gate: opts?.gate }, CID.parse(rootCidStr))
         return { pieceCid: stored.pieceCid }
       },
     })
@@ -990,7 +1008,7 @@ export class FilecoinBackend {
     openCarData: () => Uint8Array | ReadableStream<Uint8Array>,
     carByteLength: number,
     rootCidStr: string,
-    opts?: { onProgress?: ((event: unknown) => void) | undefined; signal?: AbortSignal | undefined },
+    opts?: { onProgress?: ((event: unknown) => void) | undefined; signal?: AbortSignal | undefined; gate?: string | undefined },
     parsedRoot?: unknown,
   ): Promise<{ cid: Cid; pieceCid?: string | undefined }> {
     const synapse = await this.ensureSynapse()
@@ -1004,6 +1022,8 @@ export class FilecoinBackend {
     const log = (lvl: string, ...a: any[]) => { try { console.log(`[synapse:${lvl}]`, ...a) } catch {} }
     const logger: any = { debug: (...a: any[]) => log('debug', ...a), info: (...a: any[]) => log('info', ...a), warn: (...a: any[]) => log('warn', ...a), error: (...a: any[]) => log('error', ...a) }
     const baseOpts: any = {
+      // Stamp new data sets source=haven (+ gate=<contract>); ignored when reusing an existing set.
+      metadata: havenDataSetMetadata(opts?.gate),
       logger,
       ipniValidation: { enabled: false },
       size: carByteLength,

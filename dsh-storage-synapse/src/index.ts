@@ -496,6 +496,7 @@ export class SynapseRuntime {
     input: StoreInput,
     _signal?: AbortSignal,
     onProgress?: (event: unknown) => void,
+    gate?: string,
   ): Promise<{ cid: Cid; pieceCid?: string | undefined }> {
     this.hook()
     let sha: string
@@ -515,7 +516,7 @@ export class SynapseRuntime {
     const known = this.uploads.get(sha)
     if (known !== undefined) return { cid: known }
     const be = await this.ensureBackend()
-    const stored = await be.store(input, { signal: _signal, onProgress, digest, size })
+    const stored = await be.store(input, { signal: _signal, onProgress, digest, size, gate })
     this.uploads.set(sha, stored.cid)
     return stored
   }
@@ -698,10 +699,11 @@ export function apply(ctx: Context, config: Config): void {
       + 'missing Warm Storage approval and deposit shortfalls are automatically funded from wallet USDFC before uploading.',
     parameters: {
       path: { type: 'string', description: 'Local file to upload and pin. Exactly one of path or cid.' },
+      gate: { type: 'string', description: 'Optional gate token contract (0x…) gating this content; stamped as Filecoin data-set metadata (source=haven, gate=<address>) on new sets so storage joins to the Arkiv gate.' },
       cid: { type: 'string', description: 'Existing content identifier to pin or renew. Exactly one of path or cid.' },
     },
     output: { schema: PIN_STATUS_SCHEMA, render: (_args, value) => renderStatus(value) },
-    async execute(args: { path?: string; cid?: string }, exec): Promise<PinStatus> {
+    async execute(args: { path?: string; cid?: string; gate?: string }, exec): Promise<PinStatus> {
       console.log(`[synapse_pin] called path=${args.path ?? ''} cid=${args.cid ?? ''}`)
       if ((args.path === undefined) === (args.cid === undefined)) {
         throw new Error('provide exactly one of path or cid')
@@ -714,7 +716,7 @@ export function apply(ctx: Context, config: Config): void {
       }
       try {
         const cid = args.path !== undefined
-          ? (await synapse.store({ path: args.path }, signal, onProgress)).cid
+          ? (await synapse.store({ path: args.path }, signal, onProgress, args.gate)).cid
           : args.cid as Cid
         console.log(`[synapse_pin] store done cid=${cid}, pinning...`)
         const st = await synapse.pin(cid, signal)

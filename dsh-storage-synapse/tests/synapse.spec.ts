@@ -27,6 +27,7 @@ import * as storageSynapse from '../src/index.ts'
 import {
   decorateLockupError,
   FilecoinBackend,
+  havenDataSetMetadata,
   formatFixed18,
   isPermitSignatureError,
   isProviderSelectionError,
@@ -659,6 +660,23 @@ describe('provider selection: no default exclusions, one loud fallback', () => {
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
+  })
+
+  it('stamps source=haven + gate metadata on new data sets', async () => {
+    expect(havenDataSetMetadata('0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48')).toEqual({
+      source: 'haven', gate: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48',
+    })
+    expect(havenDataSetMetadata('')).toEqual({ source: 'haven' })
+    expect(havenDataSetMetadata('nouns')).toEqual({ source: 'haven' })
+    expect(havenDataSetMetadata(undefined)).toEqual({ source: 'haven' })
+    const { backend, dir } = await backendHarness({})
+    try {
+      pinMocks.executeUpload.mockResolvedValueOnce({ pieceCid: PIECE })
+      await backend.store(new TextEncoder().encode('payload'), { gate: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48' })
+      expect(pinMocks.executeUpload.mock.calls[0]?.[3]).toMatchObject({
+        metadata: { source: 'haven', gate: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48' },
+      })
+    } finally { await rm(dir, { recursive: true, force: true }) }
   })
 
   it('never second-guesses explicit providerIds', async () => {
