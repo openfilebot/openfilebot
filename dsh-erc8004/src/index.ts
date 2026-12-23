@@ -180,7 +180,9 @@ export class Erc8004Runtime {
 
   /** Store card JSON on Filecoin via ctx.synapse and return CID + ipfs:// tokenURI. Emits erc8004/card-stored. */
   async storeCard(card: AgentCard, filename = 'agent-card.json'): Promise<{ cid: string; tokenUri: string; pieceCid?: string | undefined }> {
-    const synapse: any = (this.ctx as any).synapse
+    const synapse = this.ctx.reflect.get('synapse') as
+      | { store?: (data: Uint8Array) => Promise<{ cid: string; pieceCid?: string | undefined }> }
+      | undefined
     if (!synapse?.store) {
       throw new Error('dsh-erc8004: ctx.synapse not mounted — install dsh-storage-synapse for Filecoin Pin (PDP proofs). Card built but not pinned.')
     }
