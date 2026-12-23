@@ -696,7 +696,7 @@ describe('optional Our Free Model (OFM) loopback gateway integration', () => {
     for (const rel of ['../Dockerfile', '../Dockerfile.mausbot']) {
       const df = readFileSync(new URL(rel, import.meta.url), 'utf8')
       expect(df).toContain('ARG WITH_OFM=1')
-      expect(df).toContain('ARG OFM_REF=v3.2.4')
+      expect(df).toContain('ARG OFM_REF=v3.2.6')
       expect(df).toContain('ofm-core.mjs')
       expect(df).toContain('ofm-launcher.mjs')
       // Never mount OFM as a per-profile DSH plugin inside the container skeletons.
