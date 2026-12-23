@@ -17,8 +17,11 @@
  */
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { DEFAULT_OFM_MODEL_ID, DEFAULT_OFM_PORT, buildOfmBaseUrl, isOfmEnabled } from '../ofm-core.mjs';
 import { resolveActiveDomains } from './domains.mjs';
+
+const { DEFAULT_OFM_MODEL_ID, DEFAULT_OFM_PORT, buildOfmBaseUrl, isOfmEnabled } = await import(
+  existsSync(new URL('./ofm-core.mjs', import.meta.url)) ? './ofm-core.mjs' : '../ofm-core.mjs'
+);
 
 export const DEFAULT_DSH_WRAPPER = '/opt/agent/dsh-acp-wrapper.sh';
 export const DEFAULT_DSH_HOME = '/data/dsh';

@@ -16,7 +16,10 @@
  */
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { DEFAULT_OFM_PORT, isOfmEnabled } from '../ofm-core.mjs';
+
+const { DEFAULT_OFM_PORT, isOfmEnabled } = await import(
+  existsSync(new URL('./ofm-core.mjs', import.meta.url)) ? './ofm-core.mjs' : '../ofm-core.mjs'
+);
 
 function safeRead(path) {
   try {
