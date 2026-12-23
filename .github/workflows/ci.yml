@@ -26,9 +26,12 @@ jobs:
           cd ..
           git init -q haven-aol && cd haven-aol \
             && git remote add origin https://github.com/openfilebot/haven-aol.git \
-            && git fetch -q --depth 1 origin 0bce3fcb172b40dafa87fe800a66c19d8c64fdd8 \
+            && git fetch -q --depth 1 origin bf91dbe0e53a6358fa4374e67caf34d40e6373fa \
             && git checkout -q FETCH_HEAD && cd ..
-          git clone -q --depth 1 --branch main https://github.com/openfilebot/dsh-arr.git dsh-arr
+          git init -q dsh-arr && cd dsh-arr \
+            && git remote add origin https://github.com/openfilebot/dsh-arr.git \
+            && git fetch -q --depth 1 origin d62a8f1fc5f41d408e92de7a2965d4818e621715 \
+            && git checkout -q FETCH_HEAD && cd ..
           # dsh-bankr-launch's @bankr/launch-sdk comes from npm (pinned
           # in its package.json) — no sibling clone needed.
 
@@ -38,17 +41,16 @@ jobs:
           npm --prefix ../haven-aol/packages/typescript ci --no-audit --no-fund --ignore-scripts
           npm --prefix ../haven-aol/packages/typescript run build
 
-      # dsh 0.3.0 requires Node ^24.22.3 (package engines); the runner default
-      # is older, so pin the toolcache explicitly.
+      # dsh 0.3.0 requires Node ^24.22.3 (package engines); pin the latest LTS.
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: 26
 
       - name: Enable pnpm via corepack
         run: |
           set -euo pipefail
           corepack enable
-          corepack prepare pnpm@11 --activate
+          corepack prepare pnpm@12 --activate
           pnpm --version
 
       - name: Build sibling dsh-arr

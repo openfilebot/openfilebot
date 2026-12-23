@@ -43,7 +43,7 @@ register/launch/claim spend real ETH and stay behind explicit asks.
 # after pulling stack changes:
 # The CLI must match the stack's @deepseek-ai/dsh-* peers exactly: dsh
 # denies a bundle whose peers don't satisfy the running version.
-npm i -g @deepseek-ai/dsh@0.3.0-rc.4
+npm i -g @deepseek-ai/dsh@0.3.0-rc.5
 pnpm install --no-frozen-lockfile && pnpm -r build
 # After a dsh version change, re-resolve the profile install so it carries no
 # packages from the previous version (same set as the Dockerfile; STACK is
@@ -56,7 +56,7 @@ dsh plugin --profile herald add \
   "$STACK/dsh-bankr-launch" "$STACK/dsh-haven-aol" "$STACK/dsh-persona" \
   "$STACK/../dsh-arr/dsh-tool-prowlarr" "$STACK/../dsh-arr/dsh-tool-download" \
   "$STACK/dsh-observatory" "$STACK/dsh-agent-herald" "$STACK/dsh-goal-autonomy"
-dsh plugin --profile herald add @xmtp/node-sdk
+dsh plugin --profile herald add @xmtp/node-sdk@8.0.0
 pip3 install 'mutagen==1.48.1' # ID3 chapters for merged MP3s (process.md §1 step 2)
 cp native/herald.patch.yml /root/.dsh/profiles/herald/cordis.patch.yml
 cp native/*.sh native/*.mjs native/*.md /opt/herald/

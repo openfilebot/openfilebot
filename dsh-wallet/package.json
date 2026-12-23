@@ -38,12 +38,12 @@
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "~4.2.1",
-    "@deepseek-ai/dsh-credentials": "0.3.0-rc.4"
+    "@deepseek-ai/dsh-credentials": "0.3.0-rc.5"
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "4.2.1",
-    "@deepseek-ai/dsh-credentials": "0.3.0-rc.4",
-    "tsdown": "0.23.10",
+    "@deepseek-ai/dsh-credentials": "0.3.0-rc.5",
+    "tsdown": "0.23.11",
     "typescript": "7.1.2",
     "vitest": "5.1.2"
   }

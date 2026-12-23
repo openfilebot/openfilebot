@@ -10,8 +10,8 @@
 # All state lives in /data. See docker/README.md for run instructions.
 # Pin the base by digest so an upstream `:latest` move cannot silently change
 # MausBot beneath a released image. Override with --build-arg OMB_IMAGE=... to
-# move to a newer verified MausBot (this digest is v0.1.211, bumped 2026-12-18).
-ARG OMB_IMAGE=ghcr.io/milind-soni/openmausbot@sha256:4662c24ae7fead39cc0fd8a7b537110a80ce1ccc0f815bbed3afb8daa24fd4c1
+# move to a newer verified MausBot (this digest is v0.1.215, bumped 2026-12-23).
+ARG OMB_IMAGE=ghcr.io/milind-soni/openmausbot@sha256:71f227c7fb1cf160116ec11b7f7f1f1eb4e40a348e4a505603975b6bb9d7a9c2
 FROM ${OMB_IMAGE}
 
 USER root
@@ -47,7 +47,7 @@ RUN pip3 install --no-cache-dir --break-system-packages "yt-dlp==${YTDLP_VERSION
 # Prowlarr self-contained build (pinned, no dotnet needed).
 # TARGETARCH is set automatically by BuildKit (amd64/arm64).
 # Prowlarr uses x64 instead of amd64 in their release URLs.
-ARG PROWLARR_VERSION=3.1.0.5799
+ARG PROWLARR_VERSION=3.2.1.5871
 ARG TARGETARCH
 RUN case "${TARGETARCH}" in \
       amd64) PROWLARR_ARCH=x64 ;; \
@@ -64,7 +64,7 @@ RUN case "${TARGETARCH}" in \
 # plugin's @deepseek-ai/dsh-* peers against this runtime version at
 # `dsh plugin add` and profile boot, so this pin must equal the stack's peers.
 RUN npm i -g --allow-scripts=@deepseek-ai/dsh-subprocess-local,koffi,node-pty,protobufjs \
-      @deepseek-ai/dsh@0.3.0-rc.4 pnpm@11.29.1 \
+      @deepseek-ai/dsh@0.3.0-rc.5 pnpm@12.30.1 \
     && npm cache clean --force
 
 # Agent helper runtime: keys.mjs (--no-xmtp) needs only viem.
@@ -80,10 +80,10 @@ RUN cd /opt/agent && npm i --omit=dev --no-audit --no-fund \
 # for a slimmer image without Bun or `/opt/ofm`.
 ARG WITH_OFM=1
 ARG OFM_REPO=https://github.com/Ebony-Vinyl/dsh-our-free-model.git
-ARG OFM_REF=v3.2.4
-ARG BUN_VERSION=1.4.5
-ARG BUN_SHA256_AMD64=94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb
-ARG BUN_SHA256_ARM64=18656a3bf0ea5641f5796ae4213b75255579a70a0fded2f337933785568cdf84
+ARG OFM_REF=v3.2.6
+ARG BUN_VERSION=1.5.0
+ARG BUN_SHA256_AMD64=a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e
+ARG BUN_SHA256_ARM64=24f0230bcb70747cf48920197a22ba4e057d67636381a3a764b6a77f7062f159
 RUN if [ "${WITH_OFM}" = "1" ]; then \
       case "${TARGETARCH}" in \
         amd64) BUN_ASSET="bun-linux-x64.zip"; BUN_SHA256="${BUN_SHA256_AMD64}" ;; \
@@ -190,12 +190,14 @@ COPY dsh-persona/ /opt/stack/dsh-persona/
 # resolve file:../dsh-arr/... only via the workspace install below; the
 # in-clone build resolves dsh-tool-download's file:../dsh-tool-prowlarr.
 ARG DSH_ARR_REPO=https://github.com/openfilebot/dsh-arr.git
-ARG DSH_ARR_REF=main
+ARG DSH_ARR_REF=d62a8f1fc5f41d408e92de7a2965d4818e621715
 # Pre-build the clone (dsh-tool-download snapshots dsh-tool-prowlarr's lib/
 # via its file: dep), then copy all three sibling packages into /opt/stack
 # and join them to the stack workspace so pnpm installs their peers.
-RUN git clone -q --depth 1 --branch "$DSH_ARR_REF" "$DSH_ARR_REPO" /opt/dsh-arr \
-    && cd /opt/dsh-arr && pnpm install --no-frozen-lockfile --ignore-scripts \
+RUN git init -q /opt/dsh-arr && cd /opt/dsh-arr \
+    && git remote add origin "$DSH_ARR_REPO" \
+    && git fetch -q --depth 1 origin "$DSH_ARR_REF" && git checkout -q FETCH_HEAD \
+    && pnpm install --no-frozen-lockfile --ignore-scripts \
     && pnpm -r --workspace-concurrency=1 run build \
     && cp -a /opt/dsh-arr/dsh-tool-prowlarr /opt/stack/dsh-tool-prowlarr \
     && cp -a /opt/dsh-arr/dsh-tool-gazelle /opt/stack/dsh-tool-gazelle \
@@ -215,7 +217,7 @@ COPY dsh-tool-stepmania/ /opt/stack/dsh-tool-stepmania/
 # Pinned sibling SDK sources (keep in sync with docker/Dockerfile and ci.yml).
 # Download the pinned commit tarball via curl with retries instead of `git fetch`
 # (git has a 300s connect timeout with no retries on transient GitHub SSL timeouts).
-ARG HAVEN_AOL_REF=0bce3fcb172b40dafa87fe800a66c19d8c64fdd8
+ARG HAVEN_AOL_REF=bf91dbe0e53a6358fa4374e67caf34d40e6373fa
 RUN mkdir -p /opt/haven-aol \
     && curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors \
          --connect-timeout 30 --max-time 120 \

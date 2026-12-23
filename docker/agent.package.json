@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Runtime deps for /opt/agent helpers (keys.mjs). Pinned to the stack's versions.",
   "dependencies": {
-    "@xmtp/node-sdk": "=6.1.1",
-    "viem": "=2.58.14"
+    "@xmtp/node-sdk": "=8.0.0",
+    "viem": "=2.58.15"
   }
 }

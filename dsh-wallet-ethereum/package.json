@@ -35,11 +35,11 @@
   },
   "dependencies": {
     "@deepseek-ai/schemastery": "3.20.1",
-    "ethers": "6.17.0"
+    "ethers": "6.18.0"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "~4.2.1",
-    "@open-wallet-standard/core": "1.4.5",
+    "@open-wallet-standard/core": "1.4.6",
     "dsh-wallet": "workspace:*"
   },
   "peerDependenciesMeta": {
@@ -49,11 +49,11 @@
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "4.2.1",
-    "@deepseek-ai/dsh-credentials": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-credentials": "0.3.0-rc.5",
     "dsh-wallet": "workspace:=0.1.0",
-    "tsdown": "0.23.10",
+    "tsdown": "0.23.11",
     "typescript": "7.1.2",
     "vitest": "5.1.2",
-    "ethers": "6.17.0"
+    "ethers": "6.18.0"
   }
 }

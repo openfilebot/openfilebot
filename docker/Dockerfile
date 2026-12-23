@@ -2,7 +2,7 @@
 # All state lives in /data (keys, profile, service data). First boot runs
 # instantiation (keys, testnet profile, indexers); every boot starts the
 # supervisor tree. See README.md for run instructions.
-FROM node:24-bookworm-slim
+FROM node:26.15.1-bookworm-slim
 
 ENV DEBIAN_FRONTEND=noninteractive \
     DSH_TELEMETRY_DISABLED=1 \
@@ -29,7 +29,7 @@ RUN pip3 install --no-cache-dir --break-system-packages "yt-dlp==${YTDLP_VERSION
 # Prowlarr self-contained build (pinned, no dotnet needed).
 # TARGETARCH is set automatically by BuildKit (amd64/arm64).
 # Prowlarr uses x64 instead of amd64 in their release URLs.
-ARG PROWLARR_VERSION=3.1.0.5799
+ARG PROWLARR_VERSION=3.2.1.5871
 ARG TARGETARCH
 RUN case "${TARGETARCH}" in \
       amd64) PROWLARR_ARCH=x64 ;; \
@@ -44,7 +44,7 @@ RUN case "${TARGETARCH}" in \
 # Published CLIs (pinned) + pnpm for profile assembly. dsh gates every
 # plugin's @deepseek-ai/dsh-* peers against this runtime version at
 # `dsh plugin add` and profile boot, so this pin must equal the stack's peers.
-RUN npm i -g @deepseek-ai/dsh@0.3.0-rc.4 @xmtp/convos-cli@0.10.23 pnpm@11.29.1 \
+RUN npm i -g @deepseek-ai/dsh@0.3.0-rc.5 @xmtp/convos-cli@0.10.23 pnpm@12.30.1 \
     && npm cache clean --force
 
 # Agent helper runtime: keys.mjs resolves these from sibling node_modules
@@ -59,10 +59,10 @@ RUN cd /opt/agent && npm i --omit=dev --no-audit --no-fund \
 # Pass `--build-arg WITH_OFM=0` for a slimmer image without Bun or `/opt/ofm`.
 ARG WITH_OFM=1
 ARG OFM_REPO=https://github.com/Ebony-Vinyl/dsh-our-free-model.git
-ARG OFM_REF=v3.2.4
-ARG BUN_VERSION=1.4.5
-ARG BUN_SHA256_AMD64=94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb
-ARG BUN_SHA256_ARM64=18656a3bf0ea5641f5796ae4213b75255579a70a0fded2f337933785568cdf84
+ARG OFM_REF=v3.2.6
+ARG BUN_VERSION=1.5.0
+ARG BUN_SHA256_AMD64=a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e
+ARG BUN_SHA256_ARM64=24f0230bcb70747cf48920197a22ba4e057d67636381a3a764b6a77f7062f159
 RUN if [ "${WITH_OFM}" = "1" ]; then \
       case "${TARGETARCH}" in \
         amd64) BUN_ASSET="bun-linux-x64.zip"; BUN_SHA256="${BUN_SHA256_AMD64}" ;; \
@@ -122,12 +122,14 @@ COPY dsh-persona/ /opt/stack/dsh-persona/
 # resolve file:../dsh-arr/... only via the workspace install below; the
 # in-clone build resolves dsh-tool-download's file:../dsh-tool-prowlarr.
 ARG DSH_ARR_REPO=https://github.com/openfilebot/dsh-arr.git
-ARG DSH_ARR_REF=main
+ARG DSH_ARR_REF=d62a8f1fc5f41d408e92de7a2965d4818e621715
 # Pre-build the clone (dsh-tool-download snapshots dsh-tool-prowlarr's lib/
 # via its file: dep), then copy all three sibling packages into /opt/stack
 # and join them to the stack workspace so pnpm installs their peers.
-RUN git clone -q --depth 1 --branch "$DSH_ARR_REF" "$DSH_ARR_REPO" /opt/dsh-arr \
-    && cd /opt/dsh-arr && pnpm install --no-frozen-lockfile --ignore-scripts \
+RUN git init -q /opt/dsh-arr && cd /opt/dsh-arr \
+    && git remote add origin "$DSH_ARR_REPO" \
+    && git fetch -q --depth 1 origin "$DSH_ARR_REF" && git checkout -q FETCH_HEAD \
+    && pnpm install --no-frozen-lockfile --ignore-scripts \
     && pnpm -r --workspace-concurrency=1 run build \
     && cp -a /opt/dsh-arr/dsh-tool-prowlarr /opt/stack/dsh-tool-prowlarr \
     && cp -a /opt/dsh-arr/dsh-tool-gazelle /opt/stack/dsh-tool-gazelle \
@@ -144,7 +146,7 @@ COPY dsh-geo/ /opt/stack/dsh-geo/
 # haven-aol source: dsh-haven-aol depends on it via
 # file:../../haven-aol/packages/typescript, which resolves to /opt/haven-aol
 # from /opt/stack. Pinned to the commit the stack was developed against.
-ARG HAVEN_AOL_REF=0bce3fcb172b40dafa87fe800a66c19d8c64fdd8
+ARG HAVEN_AOL_REF=bf91dbe0e53a6358fa4374e67caf34d40e6373fa
 RUN git init -q /opt/haven-aol && cd /opt/haven-aol \
     && git remote add origin https://github.com/openfilebot/haven-aol.git \
     && git fetch -q --depth 1 origin ${HAVEN_AOL_REF} && git checkout -q FETCH_HEAD \
@@ -185,7 +187,7 @@ RUN dsh plugin --profile agent add \
       /opt/stack/dsh-tool-gazelle \
       /opt/stack/dsh-tool-download /opt/stack/dsh-observatory \
       /opt/stack/dsh-agent-herald /opt/stack/dsh-goal-autonomy /opt/stack/dsh-geo \
-    && dsh plugin --profile agent add @xmtp/node-sdk \
+    && dsh plugin --profile agent add @xmtp/node-sdk@8.0.0 \
     && dsh --profile agent --dump-default-config > /dev/null \
     && node --input-type=module -e "await import('/opt/stack/dsh-wallet/lib/index.js'); await import('/opt/stack/dsh-geo/lib/index.js'); await import('/opt/stack/dsh-channel-xmtp/lib/index.js'); await import('/opt/stack/dsh-tool-gazelle/lib/index.js'); await import('/opt/stack/dsh-tool-download/lib/index.js'); await import('/opt/stack/dsh-observatory/lib/index.js'); await import('/opt/stack/dsh-exactly-once/lib/index.js'); await import('/opt/stack/dsh-agent-herald/lib/index.js'); console.log('stack import gate: OK')" \
     && { dsh --version; \
