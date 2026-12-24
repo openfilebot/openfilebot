@@ -153,12 +153,13 @@ describe('seed-openmausbot', () => {
 
     const res = reconcileOpenMausBotFleet(cfgPath, {})
     expect(res.updated).toBe(true)
-    expect(res.added).toEqual(['dsh-music', 'dsh-movies', 'dsh-tv', 'dsh-games', 'dsh-stepmania'])
+    expect(res.added).toEqual(['dsh-music', 'dsh-movies', 'dsh-tv', 'dsh-games', 'dsh-stepmania', 'mcpServers.haven-player'])
 
     const after = JSON.parse(readFileSync(cfgPath, 'utf8'))
     expect(after.computerName).toBe('Custom Box')
     expect(after.instances.claude.customFlag).toBe(true)
     expect(after.instances['dsh-stepmania'].environment.DSH_HOME).toBe('/data/domains/stepmania/dsh')
+    expect(after.mcpServers['haven-player']).toEqual({ type: 'http', url: 'http://127.0.0.1:18711/mcp' })
 
     // Second reconciliation is a pure no-op.
     expect(reconcileOpenMausBotFleet(cfgPath, {})).toEqual({ updated: false, added: [] })
