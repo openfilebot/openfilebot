@@ -89,10 +89,34 @@ test('resources/read serves the static shell with a loopback CSP and no key', as
   const item = body.result.contents[0]
   assert.equal(item.mimeType, 'text/html;profile=mcp-app')
   assert.ok(item.text.includes('player_release'))
-  assert.ok(item.text.includes('decryptRemotePiece'))
+  assert.ok(item.text.includes('HavenStream'), 'the inlined view must carry the shared haven-aol/stream bundle')
+  assert.ok(item.text.includes('openSealed'))
+  assert.ok(!item.text.includes('/*__STREAM_BUNDLE__*/'), 'no bundle placeholder may survive inlining')
+  assert.ok(!item.text.includes('decryptRemotePiece'), 'the card must not carry its own FEE implementation')
   assert.ok(!item.text.includes(ctx.sidecar.kekB64), 'the HTML must not contain the KEK')
   assert.ok(item._meta.ui.csp.connectDomains.some((d) => d.startsWith('http://127.0.0.1')))
   assert.ok(item._meta.ui.csp.connectDomains.includes('https://*.filbeam.io'))
+})
+
+test('FBL release: rootCid registers and reaches the view with both CIDs', async () => {
+  const { sidecar, sidecarPath, localPath } = ctx
+  const rootCid = `bafyrei${'a'.repeat(48)}`
+  const entity2 = `0x${'cd'.repeat(32)}`
+  const reg = await call('player_register_release', {
+    entityKey: entity2, pieceCid: 'bafkzcibmanifest', rootCid, keyRef: keyRefOfSidecar(sidecar), keySidecarPath: sidecarPath,
+    localPath, mime: 'video/mp4', title: 'Big Film', remoteUrls: ['https://0xabc.filbeam.io/bafkzcibmanifest'],
+  })
+  assert.ok(!reg.body.result.isError, JSON.stringify(reg.body))
+  const release = await call('player_release', { entityKey: entity2 })
+  const data = release.body.result.structuredContent
+  assert.equal(data.pieceCid, 'bafkzcibmanifest')
+  assert.equal(data.rootCid, rootCid)
+
+  const badRoot = await call('player_register_release', {
+    entityKey: entity2, pieceCid: 'bafkzcibmanifest', rootCid: 'not-a-cid', keyRef: keyRefOfSidecar(sidecar), keySidecarPath: sidecarPath,
+    localPath, mime: 'video/mp4', title: 'Big Film', remoteUrls: ['https://0xabc.filbeam.io/bafkzcibmanifest'],
+  })
+  assert.equal(badRoot.body.result.isError, true)
 })
 
 test('bad theme and bad entityKey are refused', async () => {

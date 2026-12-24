@@ -5,10 +5,11 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { keyRefOfSidecar, readKeySidecar, resolveKeyRef, writeKeySidecar, type KeySidecar } from '../src/keyRef.ts'
 import { decryptFileFee, deriveFeeKid, encryptFileFee } from '../src/seal.ts'
-// The browser decryptor the haven-player view ships, tested against the
-// real sealer below (golden vector, sprint Spike 5).
-// @ts-expect-error plain-JS view module, no types
-import { decryptFeeSealed, decryptRemotePiece } from '../../docker/mausbot/player/view/fee.mjs'
+// The shared browser decryptor every web client consumes
+// (`haven-aol/stream`), tested against the real sealer below
+// (golden vector, sprint Spike 5).
+// @ts-expect-error plain-TS sibling package source
+import { bytesSource, openSealed, singleBlockCarSource } from '../../../haven-aol/packages/typescript/src/stream.ts'
 // @ts-expect-error plain-TS sibling package source
 import { packSingleBlockCar } from '../../dsh-storage-synapse/src/singleBlockCar.ts'
 
@@ -56,38 +57,41 @@ describe('key sidecar', () => {
   })
 })
 
-describe('golden vector: view decrypts what seal.ts seals (Spike 5)', () => {
-  it('multi-chunk plaintext round-trips through the browser decryptor', async () => {
+async function decryptWhole(source: Parameters<typeof openSealed>[0], kek: Uint8Array, kid: Uint8Array): Promise<Uint8Array> {
+  const obj = await openSealed(source, { kek, kid })
+  return obj.readRange(0, obj.size)
+}
+
+describe('golden vector: shared stream decrypts what seal.ts seals (Spike 5)', () => {
+  it('multi-chunk plaintext round-trips through the shared decryptor', async () => {
     const kek = new Uint8Array(randomBytes(32))
     const kid = deriveFeeKid(new TextEncoder().encode('golden-vector-derivation'))
     const plaintext = new Uint8Array(randomBytes(300_000)) // > 1 chunk of 256 KiB
     const sealed = await encryptFileFee(plaintext, kek, { kid })
-    const opened = await decryptFeeSealed(sealed, Buffer.from(kek).toString('base64'), Buffer.from(kid).toString('base64'))
+    const opened = await decryptWhole(sealed, kek, kid)
     expect(Buffer.from(opened).equals(Buffer.from(plaintext))).toBe(true)
     // And the Node decryptor agrees the envelope was well-formed.
     expect(Buffer.from(await decryptFileFee(sealed, kek, { kid })).equals(Buffer.from(plaintext))).toBe(true)
   })
 
-  it('a CAR-wrapped piece decrypts through decryptRemotePiece; wrong kid fails', async () => {
+  it('a CAR-wrapped piece decrypts through the CAR source; wrong kid fails', async () => {
     const kek = new Uint8Array(randomBytes(32))
     const kid = deriveFeeKid(new TextEncoder().encode('car-vector'))
     const plaintext = new TextEncoder().encode('hello haven player')
     const sealed = await encryptFileFee(plaintext, kek, { kid })
     const { carBytes } = packSingleBlockCar(sealed)
-    const opened = await decryptRemotePiece(carBytes, Buffer.from(kek).toString('base64'), Buffer.from(kid).toString('base64'))
+    const opened = await decryptWhole(await singleBlockCarSource(bytesSource(carBytes)), kek, kid)
     expect(new TextDecoder().decode(opened)).toBe('hello haven player')
-    await expect(decryptFeeSealed(sealed, Buffer.from(kek).toString('base64'), Buffer.from(randomBytes(16)).toString('base64')))
-      .rejects.toThrow(/no A256KW recipient/)
+    await expect(decryptWhole(sealed, kek, new Uint8Array(randomBytes(16))))
+      .rejects.toThrow(/recipient|A256KW|unwrap/i)
   })
 
   it('one v3 epoch KEK opens two files sealed under it', async () => {
     const kek = new Uint8Array(randomBytes(32))
     const kid = deriveFeeKid(new TextEncoder().encode('epoch-bucket'))
-    const kekB64 = Buffer.from(kek).toString('base64')
-    const kidB64 = Buffer.from(kid).toString('base64')
     for (const text of ['track one', 'track two']) {
       const sealed = await encryptFileFee(new TextEncoder().encode(text), kek, { kid })
-      const opened = await decryptFeeSealed(sealed, kekB64, kidB64)
+      const opened = await decryptWhole(sealed, kek, kid)
       expect(new TextDecoder().decode(opened)).toBe(text)
     }
   })

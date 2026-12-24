@@ -139,7 +139,7 @@ RUN sed -i 's/\r$//' \
     && sh -n /opt/agent/mausbot-pair.sh \
     && chmod -R a+rX /opt/agent
 
-# Haven media player (no dependencies, no build step; see player/GOLDEN.md).
+# Haven media player (no runtime dependencies; the view bundle is prebuilt by player/scripts/build-view.mjs and committed; see player/GOLDEN.md).
 COPY docker/mausbot/player/ /opt/agent/haven-player/
 RUN chmod -R a+rX /opt/agent/haven-player && node --check /opt/agent/haven-player/server.mjs
 

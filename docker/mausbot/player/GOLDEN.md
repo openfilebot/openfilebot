@@ -46,8 +46,17 @@ against the OpenMausBot v0.1.215 source and rejected for a stated reason.
 5. **Remote playback: decrypt in the view.**
    The view fetches the registered remote URL, strips the single-block
    CARv1 prefix, unwraps the CEK with WebCrypto AES-KW, and decrypts the
-   FEE STREAM chunks (see `view/fee.mjs`). This is the only remote path;
+   FEE STREAM chunks. All FEE/FBL logic is the shared `haven-aol/stream` module (`openSealed` over `httpPieceSource`), bundled into `view/haven-stream.iife.js` by `scripts/build-view.mjs`; the card has no decryption code of its own. This is the only remote path;
    it works on phone clients where loopback is unreachable.
+   Larger-than-one-piece releases (Phase 3) take the same path with one
+   dispatch on the registered `rootCid`: a dag-cbor root is an FBL
+   release, so the registered URL addresses the manifest piece, the view
+   parses its leaf piece index (`fblStoredSource`), derives each leaf URL
+   by swapping the URL's final piece-CID segment (the shape both FilBeam
+   and PDP piece URLs use), verifies every leaf by SHA-256 against its
+   CID, reassembles the sealed bytes in order, and FEE-decrypts them.
+   There is no second remote design and no trial fallback: the root
+   CID's codec decides, and a corrupt leaf is a hard failure.
 
 6. **Share: one URL, no key.**
    `https://haven.pinme.dev/watch?v=<entityKey>`. The view copies it with

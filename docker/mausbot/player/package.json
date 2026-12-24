@@ -3,10 +3,13 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Loopback MCP server for the Haven media player card (see GOLDEN.md). No runtime dependencies.",
+  "description": "Loopback MCP server for the Haven media player card (see GOLDEN.md). No runtime dependencies; the view inlines a generated haven-aol/stream bundle (scripts/build-view.mjs).",
   "scripts": {
     "start": "node server.mjs",
-    "test": "node --test test/server.test.mjs"
+    "test": "node --test test/server.test.mjs",
+    "build:view": "node scripts/build-view.mjs"
   },
-  "engines": { "node": ">=20" }
+  "engines": {
+    "node": ">=20"
+  }
 }

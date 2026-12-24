@@ -15,6 +15,10 @@ After `arkiv_create_entity` succeeds for a sealed release:
 1. Call `player_register_release` (haven-player MCP server) with:
    - `entityKey` — the Arkiv entity key (`0x…`) from `arkiv_create_entity`
    - `pieceCid` — from `synapse_pin`
+   - `rootCid` — the `synapse_pin` root CID. Always pass it: for a
+     larger-than-one-piece release it is the FBL root and `pieceCid` is
+     the manifest piece, and the card derives every leaf URL from the
+     registered manifest-piece URLs.
    - `keyRef` and `keySidecarPath` — from the `aol_seal` result. Pass them by
      reference only. Never read the sidecar file, never paste its contents,
      and never ask the user for a key.

@@ -47,7 +47,7 @@
   <ul class="chapters" id="chapters"></ul>
 </main>
 <script>
-/*__FEE_MODULE__*/
+/*__STREAM_BUNDLE__*/
 </script>
 <script>
 (function () {
@@ -117,15 +117,51 @@
     setMode("local");
   }
 
+  var HS = window.HavenStream;
+  function b64ToBytes(b64) { return Uint8Array.from(atob(b64), function (c) { return c.charCodeAt(0); }); }
+  async function readAll(source) {
+    var reader = (await source.openRange(0, source.size)).getReader();
+    var parts = [], total = 0;
+    for (;;) { var r = await reader.read(); if (r.done) break; parts.push(r.value); total += r.value.length; }
+    var out = new Uint8Array(total), at = 0;
+    parts.forEach(function (p) { out.set(p, at); at += p.length; });
+    return out;
+  }
+
+  // One Remote path, dispatched by the release's root CID: a dag-cbor
+  // root is an FBL (larger-than-one-piece) release whose registered URLs
+  // address the manifest piece; anything else is a single-piece release.
+  // All FEE/FBL logic is the shared haven-aol/stream bundle above.
+  async function fetchPlainRemote(baseUrl) {
+    var piece = await HS.httpPieceSource(baseUrl);
+    var sealedSource;
+    if (release.rootCid && HS.isFblRootCandidate(release.rootCid)) {
+      var stored = await HS.fblStoredSource({
+        rootCid: release.rootCid,
+        manifestBytes: await readAll(piece),
+        fetchPiece: async function (leafPiece) {
+          var leafRes = await fetch(HS.pieceUrlForPiece(baseUrl, release.pieceCid, leafPiece));
+          if (!leafRes.ok) throw new Error("leaf piece fetch failed: HTTP " + leafRes.status);
+          return new Uint8Array(await leafRes.arrayBuffer());
+        },
+        onProgress: function (done, total) { setMode("remote", "Fetching the sealed pieces… " + done + "/" + total); },
+      });
+      if (!stored) throw new Error("manifest carries no FBL leaf index");
+      sealedSource = stored;
+    } else {
+      sealedSource = await HS.singleBlockCarSource(piece);
+    }
+    var obj = await HS.openSealed(sealedSource, { kek: b64ToBytes(release.kekB64), kid: b64ToBytes(release.kidB64) });
+    return obj.readRange(0, await HS.sealedSize(obj));
+  }
+
   async function playRemote(label) {
     setMode("remote", "Fetching the sealed piece…");
     try {
       var plain = null;
       for (var i = 0; i < release.remoteUrls.length && !plain; i++) {
         try {
-          var res = await fetch(release.remoteUrls[i]);
-          if (!res.ok) continue;
-          plain = await decryptRemotePiece(new Uint8Array(await res.arrayBuffer()), release.kekB64, release.kidB64);
+          plain = await fetchPlainRemote(release.remoteUrls[i]);
         } catch (err) { /* try the next registered URL in order */ }
       }
       if (!plain) throw new Error("no remote URL could be fetched and decrypted");
