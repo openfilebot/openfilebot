@@ -221,7 +221,7 @@ COPY dsh-tool-stepmania/ /opt/stack/dsh-tool-stepmania/
 # Pinned sibling SDK sources (keep in sync with docker/Dockerfile and ci.yml).
 # Download the pinned commit tarball via curl with retries instead of `git fetch`
 # (git has a 300s connect timeout with no retries on transient GitHub SSL timeouts).
-ARG HAVEN_AOL_REF=bf91dbe0e53a6358fa4374e67caf34d40e6373fa
+ARG HAVEN_AOL_REF=bdccfa958f4bb536e3cda30081db1a07a1ea9fb5
 RUN mkdir -p /opt/haven-aol \
     && curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors \
          --connect-timeout 30 --max-time 120 \

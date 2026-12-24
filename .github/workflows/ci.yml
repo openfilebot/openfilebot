@@ -26,7 +26,7 @@ jobs:
           cd ..
           git init -q haven-aol && cd haven-aol \
             && git remote add origin https://github.com/openfilebot/haven-aol.git \
-            && git fetch -q --depth 1 origin bf91dbe0e53a6358fa4374e67caf34d40e6373fa \
+            && git fetch -q --depth 1 origin bdccfa958f4bb536e3cda30081db1a07a1ea9fb5 \
             && git checkout -q FETCH_HEAD && cd ..
           git init -q dsh-arr && cd dsh-arr \
             && git remote add origin https://github.com/openfilebot/dsh-arr.git \

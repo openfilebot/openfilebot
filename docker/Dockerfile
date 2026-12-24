@@ -146,7 +146,7 @@ COPY dsh-geo/ /opt/stack/dsh-geo/
 # haven-aol source: dsh-haven-aol depends on it via
 # file:../../haven-aol/packages/typescript, which resolves to /opt/haven-aol
 # from /opt/stack. Pinned to the commit the stack was developed against.
-ARG HAVEN_AOL_REF=bf91dbe0e53a6358fa4374e67caf34d40e6373fa
+ARG HAVEN_AOL_REF=bdccfa958f4bb536e3cda30081db1a07a1ea9fb5
 RUN git init -q /opt/haven-aol && cd /opt/haven-aol \
     && git remote add origin https://github.com/openfilebot/haven-aol.git \
     && git fetch -q --depth 1 origin ${HAVEN_AOL_REF} && git checkout -q FETCH_HEAD \
