@@ -112,7 +112,11 @@
     el("sourceLabel").textContent = label || (next === "local" ? "Playing the local file" : "Playing from the network");
   }
 
+  var streamPlayback = null;
+  function stopStream() { if (streamPlayback) { streamPlayback.stop(); streamPlayback = null; } }
+
   function playLocal() {
+    stopStream();
     mediaEl.src = release.localUrl;
     setMode("local");
   }
@@ -132,7 +136,7 @@
   // root is an FBL (larger-than-one-piece) release whose registered URLs
   // address the manifest piece; anything else is a single-piece release.
   // All FEE/FBL logic is the shared haven-aol/stream bundle above.
-  async function fetchPlainRemote(baseUrl) {
+  async function openRemoteSealed(baseUrl) {
     var piece = await HS.httpPieceSource(baseUrl);
     var sealedSource;
     if (release.rootCid && HS.isFblRootCandidate(release.rootCid)) {
@@ -151,24 +155,42 @@
     } else {
       sealedSource = await HS.singleBlockCarSource(piece);
     }
-    var obj = await HS.openSealed(sealedSource, { kek: b64ToBytes(release.kekB64), kid: b64ToBytes(release.kidB64) });
-    return obj.readRange(0, await HS.sealedSize(obj));
+    return HS.openSealed(sealedSource, { kek: b64ToBytes(release.kekB64), kid: b64ToBytes(release.kidB64) });
   }
 
+  // True streaming: sealed bytes come in by Range, decryption happens
+  // in this page via the shared haven-aol/stream-player, and plaintext
+  // feeds a MediaSource SourceBuffer. No plaintext is ever served.
   async function playRemote(label) {
     setMode("remote", "Fetching the sealed piece…");
     try {
-      var plain = null;
-      for (var i = 0; i < release.remoteUrls.length && !plain; i++) {
+      var playback = null, lastError = null;
+      for (var i = 0; i < release.remoteUrls.length && !playback; i++) {
         try {
-          plain = await fetchPlainRemote(release.remoteUrls[i]);
-        } catch (err) { /* try the next registered URL in order */ }
+          var sealedObj = await openRemoteSealed(release.remoteUrls[i]);
+          var keepTime = mediaEl.currentTime || 0, wasPlaying = !mediaEl.paused;
+          var holder = { playback: null };
+          var attach = function (url) {
+            mediaEl.src = url;
+            if (holder.playback) holder.playback.bindMedia(mediaEl);
+            if (keepTime) mediaEl.currentTime = keepTime;
+            if (wasPlaying) mediaEl.play();
+          };
+          stopStream();
+          playback = HS.createStreamingPlayback(sealedObj, {
+            mimeType: release.mime || "application/octet-stream",
+            // MSE path: onUrl fires synchronously, before holder is
+            // set, and playback.url below attaches instead. Blob path
+            // (no MSE): onUrl fires later, once the file is decrypted.
+            onUrl: function (url) { if (holder.playback) attach(url); },
+            onError: function (err) { notice("Remote playback failed: " + err.message); },
+          });
+          holder.playback = playback;
+          streamPlayback = playback;
+          if (playback.url) attach(playback.url);
+        } catch (err) { lastError = err; playback = null; /* try the next registered URL in order */ }
       }
-      if (!plain) throw new Error("no remote URL could be fetched and decrypted");
-      var keepTime = mediaEl.currentTime || 0, wasPlaying = !mediaEl.paused;
-      mediaEl.src = URL.createObjectURL(new Blob([plain], { type: release.mime || "application/octet-stream" }));
-      mediaEl.currentTime = keepTime;
-      if (wasPlaying) mediaEl.play();
+      if (!playback) throw lastError || new Error("no remote URL could be fetched and decrypted");
       setMode("remote", label || "Playing from the network");
       notice("");
     } catch (err) {

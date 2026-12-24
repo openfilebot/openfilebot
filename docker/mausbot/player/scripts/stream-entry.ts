@@ -13,3 +13,7 @@ export {
   singleBlockCarSource,
 } from "../../../../../haven-aol/packages/typescript/src/stream.js";
 export { isFblRootCandidate } from "../../../../../haven-aol/packages/typescript/src/fbl.js";
+export {
+  createStreamingPlayback,
+  supportsStreamingPlayback,
+} from "../../../../../haven-aol/packages/typescript/src/stream-player.js";
