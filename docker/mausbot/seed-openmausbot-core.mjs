@@ -23,6 +23,14 @@ const { DEFAULT_OFM_MODEL_ID, DEFAULT_OFM_PORT, buildOfmBaseUrl, isOfmEnabled } 
   existsSync(new URL('./ofm-core.mjs', import.meta.url)) ? './ofm-core.mjs' : '../ofm-core.mjs'
 );
 
+export const DEFAULT_PLAYER_PORT = 18711;
+
+/** The haven-player MCP server entry seeded into OpenMausBot config.json. */
+export function buildPlayerMcpServerEntry(env = process.env) {
+  const port = Number(env.PLAYER_PORT ?? DEFAULT_PLAYER_PORT) || DEFAULT_PLAYER_PORT;
+  return { type: 'http', url: `http://127.0.0.1:${port}/mcp` };
+}
+
 export const DEFAULT_DSH_WRAPPER = '/opt/agent/dsh-acp-wrapper.sh';
 export const DEFAULT_DSH_HOME = '/data/dsh';
 export const DEFAULT_DOMAINS_ROOT = '/data/domains';
@@ -164,6 +172,7 @@ export function buildInitialOpenMausBotConfig(env = process.env) {
         modelSelection: selection,
       },
     },
+    mcpServers: { 'haven-player': buildPlayerMcpServerEntry(env) },
     // One-hour room turn timeout: matches OMB_TURN_STALL_MS /
     // OPENMAUS_ACP_PROMPT_IDLE_TIMEOUT_MS and the `spark` provider timeouts
     // so a slow JIT-loaded local model is never cut off mid-turn.
@@ -232,6 +241,11 @@ export function reconcileOpenMausBotFleet(configPath, env = process.env) {
       doc.instances[spec.instanceId] = buildDomainInstanceConfig(spec, env);
       added.push(spec.instanceId);
     }
+  }
+  if (!doc.mcpServers || typeof doc.mcpServers !== 'object') doc.mcpServers = {};
+  if (!doc.mcpServers['haven-player']) {
+    doc.mcpServers['haven-player'] = buildPlayerMcpServerEntry(env);
+    added.push('mcpServers.haven-player');
   }
   if (added.length === 0) return { updated: false, added: [] };
   writeFileSync(configPath, `${JSON.stringify(doc, null, 2)}\n`, { mode: 0o600 });

@@ -1,0 +1,12 @@
+{
+  "name": "haven-player",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Loopback MCP server for the Haven media player card (see GOLDEN.md). No runtime dependencies.",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test test/server.test.mjs"
+  },
+  "engines": { "node": ">=20" }
+}

@@ -34,6 +34,7 @@ import z from '@deepseek-ai/schemastery'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type {} from 'dsh-wallet'
 import { AolRuntime, type Chain } from './aol.ts'
+import { writeKeySidecar, type KeySidecar } from './keyRef.ts'
 import type { SignGate } from './aol.ts'
 import { signGateFromTestKey } from './test_signer.ts'
 import type { AolDecryptedEvent, AolSealedEvent } from './types.ts'
@@ -43,6 +44,7 @@ export type { SealParams, SealResult } from './aol.ts'
 export { EpochAesKeyCache, VetKeyCache, makeEpochCacheKey, vetKeySlot } from './keyCache.ts'
 export type { EpochAesKey, EpochBucket } from './keyCache.ts'
 export { KEY_STORE_VERSION, loadKeyStore, saveKeyStore } from './keyStore.ts'
+export { keyRefFor, keyRefOfSidecar, readKeySidecar, resolveKeyRef, writeKeySidecar, type KeySidecar } from './keyRef.ts'
 export type { AolDecryptedEvent, AolSealedEvent, AolSigningError } from './types.ts'
 
 /** Cordis plugin name. */
@@ -277,6 +279,8 @@ export function apply(ctx: Context, config: Config): void {
           outputPath: { type: 'string', required: true },
           bytes: { type: 'number', required: true },
           version: { type: 'number', required: true },
+          keyRef: { type: 'string' },
+          keySidecarPath: { type: 'string' },
         },
       } as never,
       render: (_a, v) => [{ type: 'text', text: `decrypted ${(v as { bytes: number }).bytes} bytes → ${(v as { outputPath: string }).outputPath}` }] as never,
@@ -284,7 +288,7 @@ export function apply(ctx: Context, config: Config): void {
     execute: async (args: {
       path?: string; cid?: string; gateMetadataJson?: string; gateMetadataPath?: string; outputPath: string
       eip712ChainId?: number; eip712VerifyingContract?: string; nonce?: string
-    }, exec): Promise<{ outputPath: string; bytes: number; version: 1 | 3 | 4 }> => {
+    }, exec): Promise<{ outputPath: string; bytes: number; version: 1 | 3 | 4; keyRef?: string; keySidecarPath?: string }> => {
       if ((args.path === undefined) === (args.cid === undefined)) {
         throw new Error('provide exactly one of path or cid')
       }
@@ -316,11 +320,23 @@ export function apply(ctx: Context, config: Config): void {
       else if (summary.version === 3) plaintext = await rt.decryptV3(common as never)
       else plaintext = await rt.decryptV4(common as never)
       await writeFile(args.outputPath, plaintext)
+      // A recovered KEK gets the same 0600 sidecar custody as a sealed one.
+      let keyRef: string | undefined
+      let keySidecarPath: string | undefined
+      if (rt.lastRecoveredKey) {
+        keySidecarPath = `${args.outputPath}.key.json`
+        keyRef = await writeKeySidecar(keySidecarPath, {
+          v: 1, kekB64: rt.lastRecoveredKey.kekB64, kidB64: rt.lastRecoveredKey.kidB64,
+          gateVersion: rt.lastRecoveredKey.gateVersion,
+          ...(rt.lastRecoveredKey.epoch !== undefined ? { epoch: rt.lastRecoveredKey.epoch } : {}),
+          keySha256: rt.lastRecoveredKey.keySha256, entityKey: null,
+        })
+      }
       const event: AolDecryptedEvent = {
         version: summary.version, cid: summary.cid, outputPath: args.outputPath, bytes: plaintext.length,
       }
       ctx.emit('aol/decrypted', event as never)
-      return { outputPath: args.outputPath, bytes: plaintext.length, version: summary.version }
+      return { outputPath: args.outputPath, bytes: plaintext.length, version: summary.version, ...(keyRef ? { keyRef, keySidecarPath } : {}) }
     },
     presentCall: args => ({
       card: 'generic',
@@ -362,6 +378,8 @@ export function apply(ctx: Context, config: Config): void {
           gateMetadataJson: { type: 'string', required: true },
           gateMetadataPath: { type: 'string', required: true },
           keySha256: { type: 'string', required: true },
+          keyRef: { type: 'string', required: true },
+          keySidecarPath: { type: 'string', required: true },
         },
       } as never,
       render: (_a, v) => [{ type: 'text', text: `sealed ${(v as { bytes: number }).bytes} bytes → ${(v as { outputPath: string }).outputPath} (gate ${(v as { gateMetadataPath: string }).gateMetadataPath})` }] as never,
@@ -370,7 +388,7 @@ export function apply(ctx: Context, config: Config): void {
     execute: async (args: {
       path: string; outputPath: string; version: number; chain: string; tokenAddress: string
       threshold: string; cid?: string; epoch?: number; marketCapTarget?: string; oracleAddress?: string
-    }): Promise<{ outputPath: string; bytes: number; version: 1 | 3 | 4; gateMetadataJson: string; gateMetadataPath: string; keySha256: string }> => {
+    }): Promise<{ outputPath: string; bytes: number; version: 1 | 3 | 4; gateMetadataJson: string; gateMetadataPath: string; keySha256: string; keyRef: string; keySidecarPath: string }> => {
       if (args.version !== 1 && args.version !== 3 && args.version !== 4) {
         throw new Error(`dsh-haven-aol: unsupported seal version ${String(args.version)} (want 1, 3, or 4)`)
       }
@@ -412,6 +430,18 @@ export function apply(ctx: Context, config: Config): void {
       // and in-turn results die on restart — the sidecar must not.
       const gateMetadataPath = `${args.outputPath}.gate.json`
       await writeFile(gateMetadataPath, sealed.gateMetadataJson, 'utf8')
+      // Key sidecar (0600): the only place the KEK leaves the process. The
+      // tool returns its reference, never the key itself.
+      const keySidecarPath = `${args.outputPath}.key.json`
+      const keySidecar: KeySidecar = {
+        v: 1, kekB64: sealed.kekB64, kidB64: sealed.kidB64, gateVersion: sealed.version,
+        ...(args.epoch !== undefined ? { epoch: args.epoch } : {}),
+        chain: args.chain, tokenAddress: args.tokenAddress.toLowerCase(), threshold: threshold.toString(),
+        keySha256: sealed.keySha256,
+        sealedSha256: createHash('sha256').update(sealed.sealedBytes).digest('hex'),
+        entityKey: null,
+      }
+      const keyRef = await writeKeySidecar(keySidecarPath, keySidecar)
       const event: AolSealedEvent = {
         version: sealed.version, cid, outputPath: args.outputPath, bytes: sealed.sealedBytes.length,
         keySha256: sealed.keySha256,
@@ -424,6 +454,8 @@ export function apply(ctx: Context, config: Config): void {
         gateMetadataJson: sealed.gateMetadataJson,
         gateMetadataPath,
         keySha256: sealed.keySha256,
+        keyRef,
+        keySidecarPath,
       }
     },
     presentCall: args => ({

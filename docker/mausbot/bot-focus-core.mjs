@@ -456,6 +456,37 @@ function loadSystemFlightCheckSkill() {
   );
 }
 
+function loadSystemMediaPlayerSkill() {
+  return loadSystemSkill(
+    'media-player',
+    'media-player',
+    'Show a sealed, pinned, cataloged release in the interactive Haven player card and report its share URL.',
+  );
+}
+
+/** Attach the media-player skill to a bot when it does not have it yet. Idempotent. */
+const mediaPlayerAttached = new Set();
+async function ensureMediaPlayerSkill(bot) {
+  if (!bot?.id || mediaPlayerAttached.has(bot.id)) return;
+  mediaPlayerAttached.add(bot.id);
+  const skill = loadSystemMediaPlayerSkill();
+  if (!skill) return;
+  try {
+    const existingSkills = await apiJson(`/api/bots/${encodeURIComponent(bot.id)}/skills`);
+    const list = Array.isArray(existingSkills?.skills) ? existingSkills.skills
+      : (Array.isArray(existingSkills) ? existingSkills : []);
+    if (!list.some(s => s?.name === skill.name)) {
+      await apiJson(`/api/bots/${encodeURIComponent(bot.id)}/skill-template`, {
+        method: 'POST',
+        body: JSON.stringify(skill),
+      });
+      log(`attached ${skill.name} skill to ${bot.name || bot.id}`);
+    }
+  } catch (e) {
+    log(`WARNING: could not attach media-player skill to ${bot.name || bot.id} (${e.message})`);
+  }
+}
+
 async function reconcileChiefOfStaff(bots, playbooks, defaultModel) {
   const cos = bots.find(b => b?.chiefOfStaff === true);
   if (!cos) return { rewritten: false };
@@ -629,6 +660,7 @@ export async function main() {
         try {
           const url = await uploadAvatar(playbook);
           await applyPlaybook(botId, playbook, url, defaultModel);
+          await ensureMediaPlayerSkill({ id: botId, name: playbook.name });
           if (url) {
             appliedAvatars.set(playbook.domainId, url);
             writeAppliedAvatar(playbook.domainId, url);
@@ -642,6 +674,7 @@ export async function main() {
           allSettled = false;
         }
       } else {
+        await ensureMediaPlayerSkill(existing);
         const gaps = playbookGaps(existing, appliedAvatar, playbook.instanceId);
         if (gaps.soulMissing || gaps.denyMissing) {
           allSettled = false;

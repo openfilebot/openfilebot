@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Haven Player</title>
+<style>
+  :root { --accent:#e63946; --bg:#0b0b10; --fg:#f1f1f2; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+  body.font-serif { font-family:Georgia,"Times New Roman",serif; }
+  body.font-mono { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; }
+  body.font-display { font-family:"Arial Black",system-ui,sans-serif; letter-spacing:.02em; }
+  main { max-width:860px; margin:0 auto; padding:20px 16px 28px; }
+  .backdrop-artwork-blur main { backdrop-filter: blur(2px); }
+  h1 { font-size:22px; margin:0 0 4px; }
+  .tagline { opacity:.75; margin:0 0 14px; }
+  .bar { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:12px 0; }
+  button { background:var(--accent); color:#fff; border:0; border-radius:8px; padding:8px 14px; cursor:pointer; font:inherit; }
+  button.secondary { background:transparent; color:var(--fg); border:1px solid var(--accent); }
+  button[disabled] { opacity:.45; cursor:default; }
+  video, audio { width:100%; background:#000; border-radius:10px; }
+  #notice { min-height:1.2em; opacity:.85; }
+  #shareUrl { width:100%; padding:8px; border-radius:8px; border:1px solid #444; background:transparent; color:var(--fg); }
+  #art { max-width:220px; border-radius:10px; display:none; margin-bottom:12px; }
+  .chapters { list-style:none; padding:0; } .chapters button { margin:2px 0; }
+  .layout-episode-list .chapters { display:block; }
+</style>
+</head>
+<body>
+<main>
+  <img id="art" alt="Cover art">
+  <h1 id="title">Haven Player</h1>
+  <p class="tagline" id="tagline"></p>
+  <div id="media"></div>
+  <div class="bar" role="group" aria-label="Playback source">
+    <button id="btnLocal" type="button">Local</button>
+    <button id="btnRemote" type="button" class="secondary">Remote</button>
+    <span id="sourceLabel"></span>
+  </div>
+  <p id="notice" role="status"></p>
+  <div class="bar">
+    <button id="btnShare" type="button">Share</button>
+    <span id="copied"></span>
+  </div>
+  <input id="shareUrl" readonly aria-label="Share link">
+  <div class="bar"><button id="btnOpen" type="button" class="secondary">Open share link</button></div>
+  <ul class="chapters" id="chapters"></ul>
+</main>
+<script>
+/*__FEE_MODULE__*/
+</script>
+<script>
+(function () {
+  "use strict";
+  var seq = 0, waiting = {};
+  var toolInput = null, release = null, mode = null, mediaEl = null;
+  function ask(method, params) {
+    return new Promise(function (resolve, reject) {
+      var id = ++seq; waiting[id] = { resolve: resolve, reject: reject };
+      parent.postMessage({ jsonrpc: "2.0", id: id, method: method, params: params || {} }, "*");
+    });
+  }
+  function el(id) { return document.getElementById(id); }
+  function notice(text) { el("notice").textContent = text || ""; }
+  addEventListener("message", function (e) {
+    if (e.source !== parent) return;
+    var m = e.data; if (!m || m.jsonrpc !== "2.0") return;
+    if (m.id !== undefined && waiting[m.id]) {
+      var w = waiting[m.id]; delete waiting[m.id];
+      if (m.error) w.reject(new Error(m.error.message || "host error")); else w.resolve(m.result);
+      return;
+    }
+    if (m.method === "ui/notifications/tool-input") { toolInput = m.params && m.params.arguments; boot(); }
+    if (m.method === "ui/resource-teardown" && m.id !== undefined) parent.postMessage({ jsonrpc: "2.0", id: m.id, result: {} }, "*");
+  });
+
+  function applyTheme(theme) {
+    if (!theme) return;
+    var root = document.documentElement.style;
+    if (theme.accent) root.setProperty("--accent", theme.accent);
+    if (theme.bg) root.setProperty("--bg", theme.bg);
+    if (theme.fg) root.setProperty("--fg", theme.fg);
+    document.body.className = "font-" + (theme.font || "sans") + " layout-" + (theme.layout || "cinema") + " backdrop-" + (theme.backdrop || "gradient");
+    if (theme.tagline) el("tagline").textContent = theme.tagline;
+  }
+
+  function makeMedia() {
+    var kind = (release.mime || "").indexOf("audio/") === 0 ? "audio" : "video";
+    mediaEl = document.createElement(kind);
+    mediaEl.controls = true;
+    mediaEl.preload = "metadata";
+    if (release.artUrl && kind === "video") mediaEl.poster = release.artUrl;
+    mediaEl.addEventListener("error", function () {
+      if (mode === "local") useRemote("Local copy unavailable — switched to Remote.");
+    });
+    el("media").appendChild(mediaEl);
+    if (release.artUrl) { var art = el("art"); art.src = release.artUrl; art.style.display = "block"; }
+    var list = el("chapters");
+    (release.chapters || []).forEach(function (ch) {
+      var li = document.createElement("li");
+      var b = document.createElement("button");
+      b.type = "button"; b.className = "secondary"; b.textContent = ch.title + " (" + Math.floor(ch.startS / 60) + ":" + String(Math.floor(ch.startS % 60)).padStart(2, "0") + ")";
+      b.onclick = function () { if (mediaEl) mediaEl.currentTime = ch.startS; };
+      li.appendChild(b); list.appendChild(li);
+    });
+  }
+
+  function setMode(next, label) {
+    mode = next;
+    el("btnLocal").className = next === "local" ? "" : "secondary";
+    el("btnRemote").className = next === "remote" ? "" : "secondary";
+    el("sourceLabel").textContent = label || (next === "local" ? "Playing the local file" : "Playing from the network");
+  }
+
+  function playLocal() {
+    mediaEl.src = release.localUrl;
+    setMode("local");
+  }
+
+  async function playRemote(label) {
+    setMode("remote", "Fetching the sealed piece…");
+    try {
+      var plain = null;
+      for (var i = 0; i < release.remoteUrls.length && !plain; i++) {
+        try {
+          var res = await fetch(release.remoteUrls[i]);
+          if (!res.ok) continue;
+          plain = await decryptRemotePiece(new Uint8Array(await res.arrayBuffer()), release.kekB64, release.kidB64);
+        } catch (err) { /* try the next registered URL in order */ }
+      }
+      if (!plain) throw new Error("no remote URL could be fetched and decrypted");
+      var keepTime = mediaEl.currentTime || 0, wasPlaying = !mediaEl.paused;
+      mediaEl.src = URL.createObjectURL(new Blob([plain], { type: release.mime || "application/octet-stream" }));
+      mediaEl.currentTime = keepTime;
+      if (wasPlaying) mediaEl.play();
+      setMode("remote", label || "Playing from the network");
+      notice("");
+    } catch (err) {
+      notice("Remote playback failed: " + err.message);
+    }
+  }
+
+  function useRemote(label) {
+    el("btnLocal").disabled = true;
+    el("btnLocal").textContent = "Local copy unavailable";
+    playRemote(label);
+  }
+
+  async function boot() {
+    if (!toolInput || release) return;
+    try {
+      var result = await ask("tools/call", { name: "player_release", arguments: { entityKey: toolInput.entityKey } });
+      release = result && result.structuredContent;
+      if (!release) throw new Error("player_release returned no release");
+      el("title").textContent = release.title || "Haven Player";
+      applyTheme(release.theme);
+      el("shareUrl").value = release.shareUrl;
+      makeMedia();
+      el("btnLocal").onclick = function () {
+        var t = mediaEl.currentTime || 0, p = !mediaEl.paused;
+        playLocal(); mediaEl.currentTime = t; if (p) mediaEl.play();
+      };
+      el("btnRemote").onclick = function () { playRemote(); };
+      el("btnShare").onclick = async function () {
+        try {
+          await navigator.clipboard.writeText(release.shareUrl);
+          el("copied").textContent = "Copied";
+        } catch (err) {
+          el("shareUrl").select();
+          el("copied").textContent = "Copy the link from the field below";
+        }
+      };
+      el("btnOpen").onclick = function () { ask("ui/open-link", { url: release.shareUrl }); };
+
+      // The one boot probe: Local when the file answers, Remote when it does not.
+      try {
+        var head = await fetch(release.localUrl, { method: "HEAD" });
+        if (head.ok) { playLocal(); return; }
+      } catch (err) { /* loopback unreachable (phone) or file gone */ }
+      useRemote("Local copy unavailable — playing Remote.");
+    } catch (err) {
+      notice("Could not load this release: " + err.message);
+    }
+  }
+
+  ask("ui/initialize", { protocolVersion: "2026-01-26", appInfo: { name: "haven-player", version: "1" }, appCapabilities: {} })
+    .then(function () { parent.postMessage({ jsonrpc: "2.0", method: "ui/notifications/initialized" }, "*"); if (toolInput) boot(); });
+})();
+</script>
+</body>
+</html>

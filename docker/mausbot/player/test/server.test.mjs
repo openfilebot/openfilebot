@@ -1,0 +1,109 @@
+import assert from 'node:assert'
+import { createHash, randomBytes } from 'node:crypto'
+import { mkdtemp, readFile, stat, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { after, before, test } from 'node:test'
+import { createPlayerServer, keyRefOfSidecar } from '../server.mjs'
+
+const ENTITY = `0x${'ab'.repeat(32)}`
+let ctx
+
+async function rpc(frame) {
+  const res = await fetch(`http://127.0.0.1:${ctx.port}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(frame) })
+  return { status: res.status, body: await res.json() }
+}
+const call = (name, args) => rpc({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } })
+
+before(async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'haven-player-'))
+  const kek = randomBytes(32); const kid = randomBytes(16)
+  const sidecar = {
+    v: 1, kekB64: kek.toString('base64'), kidB64: kid.toString('base64'), gateVersion: 3, epoch: 7,
+    keySha256: createHash('sha256').update(kek).digest('hex'), entityKey: null,
+  }
+  const sidecarPath = join(dir, 'song.enc.key.json')
+  await writeFile(sidecarPath, JSON.stringify(sidecar), { mode: 0o600 })
+  const localPath = join(dir, 'song.mp3')
+  await writeFile(localPath, Buffer.alloc(1000, 7))
+  ctx = await createPlayerServer({ port: 0, releaseDir: dir })
+  ctx = { ...ctx, port: ctx.server.address().port, dir, localPath, sidecar, sidecarPath }
+  // createPlayerServer picked a real port via listen(0) only when port 0 passed through; normalize:
+  if (!ctx.port) ctx.port = ctx.server.address().port
+})
+
+after(() => ctx.server.close())
+
+test('tools/list advertises one static view and an app-only release tool', async () => {
+  const { body } = await rpc({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} })
+  const byName = Object.fromEntries(body.result.tools.map((t) => [t.name, t]))
+  assert.equal(byName.player_open._meta.ui.resourceUri, 'ui://haven-player/player.html')
+  assert.deepEqual(byName.player_release._meta.ui.visibility, ['app'])
+  assert.equal(byName.player_register_release._meta.ui.visibility[0], 'model')
+})
+
+test('register → open carries no key; release resolves it by reference', async () => {
+  const { sidecar, sidecarPath, localPath } = ctx
+  const reg = await call('player_register_release', {
+    entityKey: ENTITY, pieceCid: 'bafykid', keyRef: keyRefOfSidecar(sidecar), keySidecarPath: sidecarPath,
+    localPath, mime: 'audio/mpeg', title: 'Test Song', remoteUrls: ['https://sp.example.filbeam.io/piece'],
+    theme: { mood: 'warm', accent: '#e63946', layout: 'album' }, chapters: [{ title: 'Intro', startS: 0 }],
+  })
+  assert.ok(!reg.body.result.isError, JSON.stringify(reg.body))
+  const regText = JSON.stringify(reg.body)
+  assert.ok(!regText.includes(sidecar.kekB64), 'registration result must not contain the KEK')
+
+  const opened = await call('player_open', { entityKey: ENTITY })
+  assert.ok(!JSON.stringify(opened.body).includes(sidecar.kekB64), 'player_open result must not contain the KEK')
+  assert.ok(!('structuredContent' in opened.body.result), 'player_open must not return structuredContent')
+  assert.match(opened.body.result.content[0].text, /haven\.pinme\.dev\/watch\?v=0x/)
+
+  const release = await call('player_release', { entityKey: ENTITY })
+  const data = release.body.result.structuredContent
+  assert.equal(data.kekB64, sidecar.kekB64)
+  assert.equal(data.shareUrl, `https://haven.pinme.dev/watch?v=${ENTITY}`)
+  assert.match(data.localUrl, new RegExp(`^http://127\\.0\\.0\\.1:${ctx.port}/media/`))
+  ctx.localUrl = data.localUrl
+})
+
+test('media route serves Range 206 and full 200, HEAD works', async () => {
+  const ranged = await fetch(ctx.localUrl, { headers: { range: 'bytes=100-199' } })
+  assert.equal(ranged.status, 206)
+  assert.equal(ranged.headers.get('content-range'), 'bytes 100-199/1000')
+  assert.equal((await ranged.arrayBuffer()).byteLength, 100)
+  const full = await fetch(ctx.localUrl)
+  assert.equal(full.status, 200)
+  assert.equal((await full.arrayBuffer()).byteLength, 1000)
+  const head = await fetch(ctx.localUrl, { method: 'HEAD' })
+  assert.equal(head.status, 200)
+})
+
+test('replacing the local file makes the media route 404 (drives Remote)', async () => {
+  await writeFile(ctx.localPath, Buffer.alloc(500, 9))
+  const res = await fetch(ctx.localUrl)
+  assert.equal(res.status, 404)
+})
+
+test('resources/read serves the static shell with a loopback CSP and no key', async () => {
+  const { body } = await rpc({ jsonrpc: '2.0', id: 2, method: 'resources/read', params: { uri: 'ui://haven-player/player.html' } })
+  const item = body.result.contents[0]
+  assert.equal(item.mimeType, 'text/html;profile=mcp-app')
+  assert.ok(item.text.includes('player_release'))
+  assert.ok(item.text.includes('decryptRemotePiece'))
+  assert.ok(!item.text.includes(ctx.sidecar.kekB64), 'the HTML must not contain the KEK')
+  assert.ok(item._meta.ui.csp.connectDomains.some((d) => d.startsWith('http://127.0.0.1')))
+  assert.ok(item._meta.ui.csp.connectDomains.includes('https://*.filbeam.io'))
+})
+
+test('bad theme and bad entityKey are refused', async () => {
+  const bad = await call('player_open', { entityKey: ENTITY, theme: { accent: 'red;evil' } })
+  assert.equal(bad.body.result.isError, true)
+  const badKey = await call('player_open', { entityKey: 'not-a-key' })
+  assert.equal(badKey.body.result.isError, true)
+})
+
+test('registry file is 0600 and contains no KEK', async () => {
+  const path = join(ctx.dir, 'releases.json')
+  assert.equal((await stat(path)).mode & 0o777, 0o600)
+  assert.ok(!(await readFile(path, 'utf8')).includes(ctx.sidecar.kekB64))
+})

@@ -481,6 +481,14 @@ export interface SealResult {
    * epoch), per-seal for v1/v4.
    */
   keySha256: string
+  /**
+   * The KEK itself, for the caller's in-process custody only (the key
+   * sidecar in `./keyRef.ts`). Never return this from a tool: `index.ts`
+   * writes it to a 0600 sidecar and returns only the keyRef.
+   */
+  kekB64: string
+  /** Base64 of the 16-byte FEE recipient kid this seal was wrapped under. */
+  kidB64: string
 }
 
 export class AolRuntime {
@@ -497,6 +505,13 @@ export class AolRuntime {
    * round-trip per bucket, then local unwraps. Same custody as above.
    */
   readonly vetKeys = new VetKeyCache()
+  /**
+   * KEK recovered by the most recent decrypt on this runtime, for the
+   * caller's in-process custody only (the key sidecar in `./keyRef.ts`).
+   * Set before the FEE open, so a failed open still leaves the recovered
+   * key available to write the sidecar. Never return this from a tool.
+   */
+  lastRecoveredKey: { kekB64: string; kidB64: string; keySha256: string; gateVersion: 1 | 3 | 4; epoch?: number } | undefined
   /** Single-flight key-store load (first seal/decrypt only). */
   private keyStoreLoad: Promise<void> | undefined
   /** Chained key-store saves (each save snapshots current maps). */
@@ -802,6 +817,7 @@ export class AolRuntime {
         recoverVetKey(result.ok.encryptedKey, secretKey, result.ok.verificationKey, derivationInput))
     })
     const aesKey = unwrapStage('v1 epoch-key IBE unwrap', () => ibeDecryptAesKey(metadata.encryptedAesKey, vetKey))
+    this.lastRecoveredKey = { kekB64: Buffer.from(aesKey).toString('base64'), kidB64: Buffer.from(deriveFeeKid(derivationInput)).toString('base64'), keySha256: createHash('sha256').update(aesKey).digest('hex'), gateVersion: 1 }
     return unwrapStageAsync('v1 file FEE open', () =>
       decryptFileFee(params.encryptedFileBytes, aesKey, { kid: deriveFeeKid(derivationInput) }))
   }
@@ -839,6 +855,7 @@ export class AolRuntime {
         recoverVetKey(result.ok.encryptedKey, secretKey, result.ok.verificationKey, derivationInput))
     })
     const aesKey = unwrapStage('v3 epoch-key IBE unwrap', () => ibeDecryptAesKey(metadata.encryptedAesKey, vetKey))
+    this.lastRecoveredKey = { kekB64: Buffer.from(aesKey).toString('base64'), kidB64: Buffer.from(deriveFeeKid(derivationInput)).toString('base64'), keySha256: createHash('sha256').update(aesKey).digest('hex'), gateVersion: 3, epoch: metadata.epoch }
     return unwrapStageAsync('v3 file FEE open', () =>
       decryptFileFee(params.encryptedFileBytes, aesKey, { kid: deriveFeeKid(derivationInput) }))
   }
@@ -879,6 +896,7 @@ export class AolRuntime {
         recoverVetKey(result.ok.encryptedKey, secretKey, result.ok.verificationKey, derivationInput))
     })
     const aesKey = unwrapStage('v4 epoch-key IBE unwrap', () => ibeDecryptAesKey(metadata.encryptedAesKey, vetKey))
+    this.lastRecoveredKey = { kekB64: Buffer.from(aesKey).toString('base64'), kidB64: Buffer.from(deriveFeeKid(derivationInput)).toString('base64'), keySha256: createHash('sha256').update(aesKey).digest('hex'), gateVersion: 4, epoch: metadata.epoch }
     return unwrapStageAsync('v4 file FEE open', () =>
       decryptFileFee(params.encryptedFileBytes, aesKey, { kid: deriveFeeKid(derivationInput) }))
   }
@@ -953,7 +971,8 @@ export class AolRuntime {
     }
     // FEE (FRC-0120) scheme 2 envelope: fresh per-file CEK wrapped with
     // A256KW under the VetKD KEK, matching haven-cli's FEE format.
-    const sealedBytes = await encryptFileFee(params.plaintext, aesKey, { kid: deriveFeeKid(derivationInput) })
+    const kid = deriveFeeKid(derivationInput)
+    const sealedBytes = await encryptFileFee(params.plaintext, aesKey, { kid })
     const gateMetadataJson = params.version === 1
       ? gateMetadataV1ToJson(buildGateMetadataV1({
         cid: params.cid, chain: params.chain, tokenAddress,
@@ -974,6 +993,8 @@ export class AolRuntime {
       gateMetadataJson,
       version: params.version,
       keySha256: createHash('sha256').update(aesKey).digest('hex'),
+      kekB64: Buffer.from(aesKey).toString('base64'),
+      kidB64: Buffer.from(kid).toString('base64'),
     }
   }
 
