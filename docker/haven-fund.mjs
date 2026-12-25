@@ -8,6 +8,7 @@
  *   haven-fund addresses [--keys-dir /data/keys]
  *   haven-fund status    [--keys-dir /data/keys] [--chain <slug>]
  *   haven-fund disperse  [--keys-dir /data/keys] [--chain <slug>] [--reserve-gas 0.002] [--dry-run]
+ *   haven-fund --help
  *
  * Security invariant:
  *   - Reads `evm-treasury.key` only when signing `disperse` transactions.
@@ -79,13 +80,108 @@ const ERC20_ABI = [
   },
 ];
 
+export function formatHavenFundHelp() {
+  const chains = Object.keys(FUND_CHAINS).join(', ');
+  return [
+    'haven-fund — Inspect & disperse testnet funds from Treasury Inbox (index 0) to specialist wallets',
+    '',
+    'Usage:',
+    '  haven-fund addresses [--keys-dir <dir>]',
+    '  haven-fund status    [--keys-dir <dir>] [--chain <slug>]',
+    '  haven-fund disperse  [--keys-dir <dir>] [--chain <slug>] [--reserve-gas <amount>] [--dry-run]',
+    '  haven-fund --help',
+    '',
+    'Commands:',
+    '  addresses    Print public Treasury Inbox, ICP principal, and specialist addresses (default)',
+    '  status       Query on-chain native & ERC-20 testnet balances across treasury + specialist wallets',
+    '  disperse     Split treasury token + native balances evenly to every specialist wallet',
+    '',
+    'Options:',
+    '  --keys-dir <dir>       Wallet directory (default: $HAVEN_KEYS_DIR or /data/keys)',
+    `  --chain <slug>         Limit to one testnet chain (${chains})`,
+    '  --reserve-gas <amount> Native gas held back in Treasury Inbox before splitting (e.g. 0.002)',
+    '  --dry-run              Preview disperse splits without signing or broadcasting transactions',
+    '  -h, --help             Show this help message and exit',
+    '',
+    'Examples:',
+    '  haven-fund addresses',
+    '  haven-fund status --chain filecoin-calibration',
+    '  haven-fund disperse --chain sepolia --dry-run',
+    '',
+    'Security: Reads evm-treasury.key only when signing disperse; never prints private keys or mnemonics.',
+  ].join('\n');
+}
+
+export function parseHavenFundArgs(argv = [], env = process.env) {
+  let cmd = '';
+  let keysDir = env.HAVEN_KEYS_DIR || '/data/keys';
+  let chainFilter = '';
+  let reserveGas = '';
+  let dryRun = false;
+  let help = false;
+
+  const takeValue = (flag, idx) => {
+    const val = argv[idx + 1];
+    if (!val || val.startsWith('-')) {
+      throw new Error(`Option "${flag}" requires a value. Fix: run 'haven-fund --help' for examples.`);
+    }
+    return val;
+  };
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '-h' || arg === '--help' || (i === 0 && arg === 'help')) {
+      help = true;
+    } else if (arg === '--keys-dir') {
+      keysDir = takeValue(arg, i);
+      i += 1;
+    } else if (arg.startsWith('--keys-dir=')) {
+      keysDir = arg.slice('--keys-dir='.length);
+      if (!keysDir) throw new Error('Option "--keys-dir=" requires a non-empty path.');
+    } else if (arg === '--chain') {
+      chainFilter = takeValue(arg, i);
+      i += 1;
+    } else if (arg.startsWith('--chain=')) {
+      chainFilter = arg.slice('--chain='.length);
+      if (!chainFilter) throw new Error(`Option "--chain=" requires a chain slug (${Object.keys(FUND_CHAINS).join(', ')}).`);
+    } else if (arg === '--reserve-gas') {
+      reserveGas = takeValue(arg, i);
+      i += 1;
+    } else if (arg.startsWith('--reserve-gas=')) {
+      reserveGas = arg.slice('--reserve-gas='.length);
+      if (!reserveGas) throw new Error('Option "--reserve-gas=" requires a decimal amount (e.g. 0.002).');
+    } else if (arg === '--dry-run') {
+      dryRun = true;
+    } else if (arg.startsWith('-')) {
+      throw new Error(`Unknown option "${arg}". Fix: run 'haven-fund --help' to see supported flags.`);
+    } else if (!cmd) {
+      cmd = arg;
+    } else {
+      throw new Error(`Unexpected argument "${arg}". Fix: usage is 'haven-fund <addresses|status|disperse> [options]'.`);
+    }
+  }
+
+  return {
+    cmd: cmd || 'addresses',
+    keysDir,
+    chainFilter,
+    reserveGas,
+    dryRun,
+    help,
+  };
+}
+
 /**
  * Load public fleet wallet directory from `<keysDir>/fleet-wallets.json`.
  */
 export function loadFleetDirectory(keysDir = '/data/keys') {
   const manifestPath = join(keysDir, 'fleet-wallets.json');
   if (!existsSync(manifestPath)) {
-    throw new Error(`Fleet wallet manifest not found at ${manifestPath}`);
+    throw new Error(
+      `Fleet wallet manifest not found at ${manifestPath}. `
+      + 'Fix: wait for first boot to finish, pass --keys-dir <dir> (or set HAVEN_KEYS_DIR), '
+      + 'or instantiate fleet wallets with: node /opt/agent/keys.mjs --no-xmtp --domains music,movies,tv,games,stepmania <dir>',
+    );
   }
   const parsed = JSON.parse(readFileSync(manifestPath, 'utf8'));
   const domains = Object.values(parsed.domains ?? {}).map((entry) => ({
@@ -120,7 +216,7 @@ export function computeEvenSplit(totalBalance, recipientCount, reserveAmount = 0
 export function parseUnitsDecimal(human, decimals = 18) {
   const clean = String(human ?? '0').trim();
   if (!/^\d+(?:\.\d+)?$/.test(clean)) {
-    throw new Error(`Invalid decimal quantity "${human}"`);
+    throw new Error(`Invalid decimal quantity "${human}". Fix: pass a non-negative decimal number such as 0.002.`);
   }
   const [whole, frac = ''] = clean.split('.');
   const padded = (frac + '0'.repeat(decimals)).slice(0, decimals);
@@ -167,13 +263,17 @@ async function cmdAddresses(keysDir) {
   for (const d of fleet.domains) {
     console.log(`  - ${d.domain.padEnd(11)} (index ${d.hdIndex}): ${d.address}`);
   }
+  console.log('\nNext steps (testnet only):');
+  console.log('  1. Send Sepolia ETH/USDC or Filecoin Calibration tFIL/USDFC to the Treasury Inbox above.');
+  console.log('  2. Check balances:   haven-fund status');
+  console.log('  3. Preview fan-out:  haven-fund disperse --dry-run');
 }
 
 async function cmdStatus(keysDir, chainFilter) {
   const fleet = loadFleetDirectory(keysDir);
   const chains = chainFilter ? [FUND_CHAINS[chainFilter]].filter(Boolean) : Object.values(FUND_CHAINS);
   if (chains.length === 0) {
-    throw new Error(`Unknown chain "${chainFilter}". Known: ${Object.keys(FUND_CHAINS).join(', ')}`);
+    throw new Error(`Unknown chain "${chainFilter}". Fix: pass --chain with one of: ${Object.keys(FUND_CHAINS).join(', ')}`);
   }
   const rows = [
     { role: 'treasury', address: fleet.treasuryAddress },
@@ -217,12 +317,15 @@ async function cmdDisperse(keysDir, chainFilter, reserveOverride, dryRun) {
   }
   const treasuryKeyPath = join(keysDir, 'evm-treasury.key');
   if (!existsSync(treasuryKeyPath)) {
-    throw new Error(`Treasury private key missing at ${treasuryKeyPath}`);
+    throw new Error(
+      `Treasury private key missing at ${treasuryKeyPath}. `
+      + 'Fix: pass --keys-dir <dir> pointing to the container /data/keys directory, or run inside the container: docker exec <container> haven-fund disperse --dry-run',
+    );
   }
   const treasuryPrivKey = readFileSync(treasuryKeyPath, 'utf8').trim();
   const chains = chainFilter ? [FUND_CHAINS[chainFilter]].filter(Boolean) : Object.values(FUND_CHAINS);
   if (chains.length === 0) {
-    throw new Error(`Unknown chain "${chainFilter}". Known: ${Object.keys(FUND_CHAINS).join(', ')}`);
+    throw new Error(`Unknown chain "${chainFilter}". Fix: pass --chain with one of: ${Object.keys(FUND_CHAINS).join(', ')}`);
   }
 
   for (const chain of chains) {
@@ -281,33 +384,36 @@ async function cmdDisperse(keysDir, chainFilter, reserveOverride, dryRun) {
 }
 
 export async function runCli(argv = process.argv.slice(2)) {
-  const cmd = argv[0] || 'addresses';
-  let keysDir = process.env.HAVEN_KEYS_DIR || '/data/keys';
-  let chainFilter = '';
-  let reserveGas = '';
-  let dryRun = false;
-
-  for (let i = 1; i < argv.length; i += 1) {
-    const arg = argv[i];
-    if (arg === '--keys-dir') { keysDir = argv[++i]; }
-    else if (arg === '--chain') { chainFilter = argv[++i]; }
-    else if (arg === '--reserve-gas') { reserveGas = argv[++i]; }
-    else if (arg === '--dry-run') { dryRun = true; }
+  let opts;
+  try {
+    opts = parseHavenFundArgs(argv, process.env);
+  } catch (err) {
+    console.error(`haven-fund: ${err instanceof Error ? err.message : String(err)}`);
+    process.exit(2);
+  }
+  if (opts.help) {
+    console.log(formatHavenFundHelp());
+    return;
   }
 
-  if (cmd === 'addresses') {
-    await cmdAddresses(keysDir);
-  } else if (cmd === 'status') {
-    await cmdStatus(keysDir, chainFilter);
-  } else if (cmd === 'disperse') {
-    await cmdDisperse(keysDir, chainFilter, reserveGas, dryRun);
+  if (opts.cmd === 'addresses') {
+    await cmdAddresses(opts.keysDir);
+  } else if (opts.cmd === 'status') {
+    await cmdStatus(opts.keysDir, opts.chainFilter);
+  } else if (opts.cmd === 'disperse') {
+    await cmdDisperse(opts.keysDir, opts.chainFilter, opts.reserveGas, opts.dryRun);
   } else {
+    console.error(`haven-fund: unknown command "${opts.cmd}".`);
     console.error('usage: haven-fund <addresses|status|disperse> [--keys-dir /data/keys] [--chain sepolia|base-sepolia|filecoin-calibration] [--reserve-gas 0.002] [--dry-run]');
+    console.error("Run 'haven-fund --help' for details.");
     process.exit(2);
   }
 }
 
 const invokedAsMain = process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (invokedAsMain) {
-  await runCli();
+  runCli().catch((err) => {
+    console.error(`haven-fund: ${err instanceof Error ? err.message : String(err)}`);
+    process.exit(1);
+  });
 }

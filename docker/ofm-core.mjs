@@ -59,11 +59,11 @@ export function resolveOfmPort(env = process.env) {
   const raw = String(env?.OFM_PORT ?? '').trim();
   if (!raw) return DEFAULT_OFM_PORT;
   if (!/^\d+$/.test(raw)) {
-    throw new Error(`Invalid OFM_PORT="${raw}" (expected an integer between 1 and 65535)`);
+    throw new Error(`Invalid OFM_PORT="${raw}" (expected an integer between 1 and 65535; fix with -e OFM_PORT=${DEFAULT_OFM_PORT})`);
   }
   const port = Number(raw);
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
-    throw new Error(`Invalid OFM_PORT="${raw}" (expected an integer between 1 and 65535)`);
+    throw new Error(`Invalid OFM_PORT="${raw}" (expected an integer between 1 and 65535; fix with -e OFM_PORT=${DEFAULT_OFM_PORT})`);
   }
   return port;
 }

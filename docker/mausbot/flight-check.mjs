@@ -13,6 +13,8 @@
  *   node /opt/agent/flight-check.mjs             # JSON (default)
  *   node /opt/agent/flight-check.mjs --json      # JSON
  *   node /opt/agent/flight-check.mjs --markdown  # Plain-English summary card
+ *   node /opt/agent/flight-check.mjs --text      # Clean terminal checklist
+ *   node /opt/agent/flight-check.mjs --help      # Usage & environment reference
  */
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -20,6 +22,51 @@ import { pathToFileURL } from 'node:url';
 const { DEFAULT_OFM_PORT, isOfmEnabled } = await import(
   existsSync(new URL('./ofm-core.mjs', import.meta.url)) ? './ofm-core.mjs' : '../ofm-core.mjs'
 );
+
+export function formatFlightCheckHelp() {
+  return [
+    'OpenFileBot Flight Check — secret-free readiness diagnostics (model, indexers, wallets, pairing)',
+    '',
+    'Usage:',
+    '  node /opt/agent/flight-check.mjs [--json | --markdown | --text] [--strict]',
+    '  node /opt/agent/flight-check.mjs --help',
+    '',
+    'Options:',
+    '  --json           Emit machine-readable JSON report (default)',
+    '  --markdown       Emit Markdown summary card (used by Chief of Staff skill)',
+    '  --text, --pretty Emit human-readable terminal checklist',
+    '  --strict         Exit 1 when overall status is "error" (default exits 0)',
+    '  -h, --help       Show this help message and exit',
+    '',
+    'Environment variables:',
+    '  MODEL_BASE_URL, MODEL_ID, MODEL_API_KEY   Active model config (falls back to /data/keys/model.env)',
+    '  ENABLE_OFM=1, OFM_PORT                    Check local Our Free Model loopback gateway health',
+    '  PROWLARR_URL                              Prowlarr base URL (default: http://127.0.0.1:9696)',
+    '  OMB_PUBLIC_URL                            LAN/public OpenMausBot URL for phone pairing',
+  ].join('\n');
+}
+
+export function parseFlightCheckArgs(argv = []) {
+  let format = 'json';
+  let strict = false;
+  let help = false;
+  for (const arg of argv) {
+    if (arg === '-h' || arg === '--help') {
+      help = true;
+    } else if (arg === '--json') {
+      format = 'json';
+    } else if (arg === '--markdown') {
+      format = 'markdown';
+    } else if (arg === '--text' || arg === '--pretty') {
+      format = 'text';
+    } else if (arg === '--strict') {
+      strict = true;
+    } else {
+      throw new Error(`Unknown option "${arg}". Fix: pass --json, --markdown, --text, --strict, or --help.`);
+    }
+  }
+  return { format, strict, help };
+}
 
 function safeRead(path) {
   try {
@@ -78,14 +125,14 @@ export function evaluateModelCheck({ env, modelEnv, ombErrLog, ofmHealthOk }) {
     return {
       status: 'error',
       summary: 'Model is not configured.',
-      nextAction: 'Recreate the container with MODEL_BASE_URL, MODEL_ID, and MODEL_API_KEY — or pass -e ENABLE_OFM=1 for zero-key Our Free Model onboarding.',
+      nextAction: 'Recreate the container with -e MODEL_BASE_URL=... -e MODEL_ID=... -e MODEL_API_KEY=... — or pass -e ENABLE_OFM=1 for zero-key Our Free Model onboarding.',
     };
   }
   if (ofmActive && ofmHealthOk === false) {
     return {
       status: 'error',
       summary: `Our Free Model (OFM) opt-in is enabled (${modelId}), but the local OFM gateway is unreachable.`,
-      nextAction: 'Inspect /data/logs/ofm.err.log and supervisorctl status ofm.',
+      nextAction: 'Inspect /data/logs/ofm.err.log and run: supervisorctl -s unix:///data/supervisor.sock status ofm',
       modelId,
       ofm: true,
     };
@@ -94,7 +141,7 @@ export function evaluateModelCheck({ env, modelEnv, ombErrLog, ofmHealthOk }) {
     return {
       status: 'warn',
       summary: `Model ${modelId} is configured, but no API key was detected.`,
-      nextAction: 'Set MODEL_API_KEY if your endpoint requires authentication.',
+      nextAction: 'Set -e MODEL_API_KEY=<key> if your endpoint requires authentication (local servers like LM Studio need no key).',
       modelId,
       ...(ofmActive ? { ofm: true } : {}),
     };
@@ -104,8 +151,8 @@ export function evaluateModelCheck({ env, modelEnv, ombErrLog, ofmHealthOk }) {
       status: 'warn',
       summary: `Model ${modelId}${ofmActive ? ' (Our Free Model opt-in)' : ''} configured, but OpenMausBot logged ${unavailableHits} "model-unavailable" error(s).`,
       nextAction: ofmActive
-        ? 'Check /data/logs/ofm.err.log or free-pool quota limits; consider setting MODEL_ID or switching to a dedicated key for autonomous patrols.'
-        : 'Verify your model endpoint is reachable and your API key is valid.',
+        ? 'Check /data/logs/ofm.err.log or free-pool quota limits; consider setting -e MODEL_ID=<model> or switching to a dedicated MODEL_API_KEY for autonomous patrols.'
+        : 'Verify MODEL_BASE_URL is reachable from inside the container and MODEL_API_KEY is valid (inspect /data/logs/openmausbot.err.log).',
       modelId,
       ...(ofmActive ? { ofm: true } : {}),
     };
@@ -123,10 +170,16 @@ export function evaluateModelCheck({ env, modelEnv, ombErrLog, ofmHealthOk }) {
 export function evaluateIndexersCheck({ indexers, prowlarrError, setupLog }) {
   const failedDefaults = parseFailedIndexers(setupLog);
   if (prowlarrError) {
+    let nextAction = 'Check Prowlarr health with: supervisorctl -s unix:///data/supervisor.sock status prowlarr (and /data/logs/prowlarr.err.log).';
+    if (String(prowlarrError).includes('missing prowlarr.key')) {
+      nextAction = 'Wait for first-boot instantiation to finish or verify /data/keys/prowlarr.key exists and is readable.';
+    } else if (String(prowlarrError).includes('HTTP 401')) {
+      nextAction = 'Prowlarr rejected /data/keys/prowlarr.key (HTTP 401). Sync <ApiKey> in /data/prowlarr/config.xml with /data/keys/prowlarr.key and restart prowlarr.';
+    }
     return {
       status: 'error',
       summary: `Prowlarr could not be queried (${prowlarrError}).`,
-      nextAction: 'Check that Prowlarr is running on container port 9696.',
+      nextAction,
       enabledCount: 0,
       keyedCount: 0,
       failedDefaults,
@@ -143,7 +196,7 @@ export function evaluateIndexersCheck({ indexers, prowlarrError, setupLog }) {
     return {
       status: 'error',
       summary: 'No Prowlarr indexers are enabled.',
-      nextAction: 'Ask OpenFileBot to "Connect a private tracker / indexer".',
+      nextAction: 'Run: PROWLARR_API_KEY=$(cat /data/keys/prowlarr.key) node /opt/agent/setup-indexers.mjs — or ask OpenFileBot to "Connect a private tracker / indexer".',
       enabledCount: 0,
       keyedCount: 0,
       failedDefaults,
@@ -178,13 +231,15 @@ export function evaluateWalletsCheck({ fleetWallets }) {
     return {
       status: 'warn',
       summary: 'Wallet manifest not found yet (/data/keys/fleet-wallets.json).',
-      nextAction: 'Wait for first boot to finish, then re-run Flight Check.',
+      nextAction: 'Wait for first boot to finish (or verify -e ACCEPT_HOT_WALLET_RISK=yes was set), then re-run Flight Check.',
       domains: [],
     };
   }
-  const treasury = typeof data.treasury === 'string'
-    ? data.treasury
-    : (data.treasury?.address || null);
+  const treasury = typeof data.treasuryAddress === 'string' && data.treasuryAddress
+    ? data.treasuryAddress
+    : (typeof data.treasury === 'string'
+      ? data.treasury
+      : (data.treasury?.address || null));
   const domainsObj = data.domains && typeof data.domains === 'object' ? data.domains : {};
   const domains = Object.entries(domainsObj).map(([domain, info]) => ({
     domain,
@@ -196,7 +251,7 @@ export function evaluateWalletsCheck({ fleetWallets }) {
     return {
       status: 'warn',
       summary: 'No public wallet addresses found in fleet-wallets.json.',
-      nextAction: 'Check container startup logs or run: node /opt/agent/haven-fund.mjs status',
+      nextAction: 'Check container startup logs or run: haven-fund addresses',
       domains: [],
     };
   }
@@ -216,7 +271,7 @@ export function evaluatePairingCheck({ env, ombErrLog }) {
     return {
       status: 'warn',
       summary: `OMB_PUBLIC_URL is ${publicUrl || 'unset'} (loopback only — phone/LAN pairing links won't work from another device).`,
-      nextAction: 'Set -e OMB_PUBLIC_URL=http://<your-lan-ip>:8799 when recreating the container.',
+      nextAction: 'Recreate with -e OMB_PUBLIC_URL=http://<your-lan-ip>:8799, or mint a LAN link once with: docker exec <container> openmausbot pair --public-url http://<your-lan-ip>:8799',
       publicUrl: publicUrl || null,
     };
   }
@@ -310,23 +365,38 @@ export async function runFlightCheck(deps = {}) {
 }
 
 const BADGE = { ok: 'OK', warn: 'WARN', error: 'ERROR' };
+const LABELS = [
+  ['model', 'Model'],
+  ['indexers', 'Indexers'],
+  ['wallets', 'Wallets'],
+  ['pairing', 'Pairing'],
+];
 
 export function formatFlightCheckMarkdown(report) {
   const lines = [
     `### OpenFileBot Flight Check — **${BADGE[report.overall] || report.overall}**`,
     '',
   ];
-  const labels = [
-    ['model', 'Model'],
-    ['indexers', 'Indexers'],
-    ['wallets', 'Wallets'],
-    ['pairing', 'Pairing'],
-  ];
-  for (const [key, label] of labels) {
+  for (const [key, label] of LABELS) {
     const c = report.checks[key];
     if (!c) continue;
     lines.push(`- **${label}** [${BADGE[c.status] || c.status}]: ${c.summary}`);
     if (c.nextAction) lines.push(`  - *Next:* ${c.nextAction}`);
+  }
+  return lines.join('\n');
+}
+
+export function formatFlightCheckText(report) {
+  const lines = [
+    `OpenFileBot Flight Check — ${BADGE[report.overall] || report.overall} (${report.generatedAt || 'now'})`,
+    '================================================================',
+  ];
+  for (const [key, label] of LABELS) {
+    const c = report.checks[key];
+    if (!c) continue;
+    const tag = `[${(BADGE[c.status] || c.status).padEnd(5)}]`;
+    lines.push(`${tag} ${label.padEnd(9)} ${c.summary}`);
+    if (c.nextAction) lines.push(`        Next:     ${c.nextAction}`);
   }
   return lines.join('\n');
 }
@@ -340,10 +410,26 @@ const isMain = (() => {
   }
 })();
 if (isMain) {
+  let opts;
+  try {
+    opts = parseFlightCheckArgs(process.argv.slice(2));
+  } catch (err) {
+    console.error(`flight-check: ${err instanceof Error ? err.message : String(err)}`);
+    process.exit(2);
+  }
+  if (opts.help) {
+    console.log(formatFlightCheckHelp());
+    process.exit(0);
+  }
   const report = await runFlightCheck();
-  if (process.argv.includes('--markdown')) {
+  if (opts.format === 'markdown') {
     console.log(formatFlightCheckMarkdown(report));
+  } else if (opts.format === 'text') {
+    console.log(formatFlightCheckText(report));
   } else {
     console.log(JSON.stringify(report, null, 2));
+  }
+  if (opts.strict && report.overall === 'error') {
+    process.exit(1);
   }
 }

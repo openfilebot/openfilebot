@@ -35,6 +35,71 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'n
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+export function formatKeysHelp() {
+  return [
+    'keys.mjs — Idempotent EVM, ICP, and multi-domain HD wallet instantiation (0600 secrets)',
+    '',
+    'Usage:',
+    '  node keys.mjs [--no-xmtp] <outdir>',
+    '  node keys.mjs --no-xmtp --domains music,movies,tv,games,stepmania <outdir>',
+    '  node keys.mjs --help',
+    '',
+    'Options:',
+    '  --no-xmtp              Skip XMTP inbox.id derivation (used by OpenMausBot containers)',
+    '  --domains <csv>        Enable multi-domain HD fleet mode (Treasury Inbox index 0 + per-domain keys)',
+    '  -h, --help             Show this help message and exit (never touches disk)',
+    '',
+    'BYOK environment overrides (validated before writing anything):',
+    '  AGENT_EVM_KEY            0x + 64-hex private key (single-wallet mode, or music in fleet mode)',
+    '  AGENT_EVM_KEY_<DOMAIN>   Per-domain private key override (e.g. AGENT_EVM_KEY_STEPMANIA)',
+    '  AGENT_EVM_KEY_TREASURY   Treasury Inbox (index 0) private key override',
+    '  AGENT_MASTER_MNEMONIC    Optional BIP-39 mnemonic used on fresh fleet initialization',
+    '',
+    'Security: Secret files stay mode 0600 and are never printed to stdout; existing keys are never rotated.',
+  ].join('\n');
+}
+
+export function parseKeysArgs(argv = []) {
+  let skipXmtp = false;
+  let domainsArg = '';
+  let outdir = '';
+  let help = false;
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '-h' || arg === '--help') {
+      help = true;
+    } else if (arg === '--no-xmtp') {
+      skipXmtp = true;
+    } else if (arg === '--domains') {
+      const next = argv[i + 1];
+      if (!next || next.startsWith('-')) {
+        throw new Error('Option "--domains" requires a comma-separated list (e.g. --domains music,movies,tv,games,stepmania).');
+      }
+      domainsArg = next;
+      i += 1;
+    } else if (arg.startsWith('--domains=')) {
+      domainsArg = arg.slice('--domains='.length);
+      if (!domainsArg.trim()) {
+        throw new Error('Option "--domains=" requires at least one domain slug (e.g. --domains=music,stepmania).');
+      }
+    } else if (arg.startsWith('-')) {
+      throw new Error(`Unknown option "${arg}". Fix: run 'node keys.mjs --help' for usage.`);
+    } else if (!outdir) {
+      outdir = arg;
+    } else {
+      throw new Error(`Unexpected extra argument "${arg}". Fix: usage is 'node keys.mjs [--no-xmtp] [--domains d1,d2,...] <outdir>'.`);
+    }
+  }
+
+  const domains = domainsArg
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+
+  return { skipXmtp, domains, outdir, help };
+}
+
 const CRC_TABLE = (() => {
   const table = new Uint32Array(256);
   for (let n = 0; n < 256; n += 1) {
@@ -90,7 +155,10 @@ export function principalFromDerPubkey(der) {
 export function normalizeEvmKey(input, envLabel = 'AGENT_EVM_KEY') {
   const key = String(input ?? '').trim().toLowerCase();
   if (!/^0x[0-9a-f]{64}$/.test(key)) {
-    throw new Error(`${envLabel} must be a 0x-prefixed 32-byte hex private key`);
+    throw new Error(
+      `${envLabel} must be a 0x-prefixed 32-byte hex private key (64 hex chars). `
+      + `Fix: pass a valid 0x... key or unset ${envLabel} to auto-generate one.`,
+    );
   }
   return key;
 }
@@ -111,7 +179,7 @@ const KNOWN_DOMAIN_INDICES = Object.freeze({
 export function domainHdIndex(domainId, usedIndices = new Set()) {
   const clean = String(domainId ?? '').trim().toLowerCase();
   if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(clean)) {
-    throw new Error(`Invalid domain slug "${domainId}"`);
+    throw new Error(`Invalid domain slug "${domainId}". Fix: use lowercase alphanumeric slugs (e.g. music, movies, tv, games, stepmania).`);
   }
   if (Object.prototype.hasOwnProperty.call(KNOWN_DOMAIN_INDICES, clean)) {
     const idx = KNOWN_DOMAIN_INDICES[clean];
@@ -150,7 +218,7 @@ export async function instantiateKeys({
   accountsMod = null,
   xmtpMod = null,
 }) {
-  if (!outdir) throw new Error('outdir is required');
+  if (!outdir) throw new Error('outdir is required (e.g. /data/keys)');
   mkdirSync(outdir, { recursive: true, mode: 0o700 });
   try { chmodSync(outdir, 0o700); } catch { /* best effort */ }
 
@@ -336,37 +404,36 @@ export async function instantiateKeys({
 }
 
 async function main() {
-  const args = process.argv.slice(2);
-  let skipXmtp = false;
-  let domainsArg = '';
-  let outdir;
-  for (let i = 0; i < args.length; i += 1) {
-    const arg = args[i];
-    if (arg === '--no-xmtp') {
-      skipXmtp = true;
-    } else if (arg === '--domains') {
-      domainsArg = args[i + 1] ?? '';
-      i += 1;
-    } else if (arg.startsWith('--domains=')) {
-      domainsArg = arg.slice('--domains='.length);
-    } else if (!outdir) {
-      outdir = arg;
-    }
-  }
-  if (!outdir) {
-    console.error('usage: node keys.mjs [--no-xmtp] [--domains d1,d2,...] <outdir>');
+  let opts;
+  try {
+    opts = parseKeysArgs(process.argv.slice(2));
+  } catch (err) {
+    console.error(`keys: ${err instanceof Error ? err.message : String(err)}`);
     process.exit(2);
   }
-  const domains = domainsArg
-    .split(',')
-    .map((s) => s.trim().toLowerCase())
-    .filter(Boolean);
+  if (opts.help) {
+    console.log(formatKeysHelp());
+    return;
+  }
+  if (!opts.outdir) {
+    console.error('keys: missing required <outdir> argument.');
+    console.error('usage: node keys.mjs [--no-xmtp] [--domains d1,d2,...] <outdir>');
+    console.error("Run 'node keys.mjs --help' for options and BYOK env vars.");
+    process.exit(2);
+  }
 
-  const summary = await instantiateKeys({ outdir, domains, skipXmtp });
+  const summary = await instantiateKeys({
+    outdir: opts.outdir,
+    domains: opts.domains,
+    skipXmtp: opts.skipXmtp,
+  });
   console.log(JSON.stringify(summary));
 }
 
 const invokedAsMain = process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (invokedAsMain) {
-  await main();
+  main().catch((err) => {
+    console.error(`keys: ${err instanceof Error ? err.message : String(err)}`);
+    process.exit(1);
+  });
 }

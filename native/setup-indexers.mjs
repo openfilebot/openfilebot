@@ -11,9 +11,23 @@ const BASE = 'http://127.0.0.1:9696/api/v1';
 const WANT = ['thepiratebay', 'yts', 'limetorrents', 'nyaasi', 'rutor'];
 const READY_BUDGET_MS = 180_000;
 
+const args = process.argv.slice(2);
+if (args.includes('-h') || args.includes('--help')) {
+  console.log([
+    'setup-indexers (native) — Idempotently configure public Prowlarr indexers on 127.0.0.1:9696',
+    '',
+    'Usage:',
+    '  PROWLARR_API_KEY=<key> node /opt/herald/setup-indexers.mjs [--help]',
+    '',
+    'Environment variables:',
+    '  PROWLARR_API_KEY   Required Prowlarr API key (loaded from /etc/herald/agent.env)',
+  ].join('\n'));
+  process.exit(0);
+}
+
 const KEY = process.env.PROWLARR_API_KEY;
 if (!KEY) {
-  console.error('setup-indexers: PROWLARR_API_KEY is not set');
+  console.error('setup-indexers: PROWLARR_API_KEY is not set. Fix: source /etc/herald/agent.env or pass PROWLARR_API_KEY=<key>.');
   process.exit(1);
 }
 

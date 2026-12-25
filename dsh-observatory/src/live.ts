@@ -52,7 +52,12 @@ async function supervisorStatus(sock: string): Promise<{ rows: StatusRow[]; erro
     return {
       rows: stdout.split('\n').filter(Boolean).map(line => {
         const [program, state, ...rest] = line.trim().split(/\s+/)
-        return { program: program ?? 'unknown', state: state ?? 'UNKNOWN', uptime: rest.join(' ') || undefined }
+        const uptime = rest.join(' ')
+        return {
+          program: program ?? 'unknown',
+          state: state ?? 'UNKNOWN',
+          ...(uptime ? { uptime } : {}),
+        }
       }),
     }
   } catch (err) {

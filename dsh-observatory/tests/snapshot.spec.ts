@@ -1,7 +1,9 @@
 import { mkdtempSync } from 'node:fs'
+import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { createObservatoryServer, formatServeHelp } from '../src/serve.ts'
 import { buildSnapshot, EMPTY_LIVE, explorerUrl, filterLedger, goalRowFromChange, redact, roiFor, summarizeTodos } from '../src/snapshot.ts'
 import type { LedgerRow } from '../src/snapshot.ts'
 import { ObservatoryStore } from '../src/store.ts'
@@ -166,5 +168,72 @@ describe('goal + todo live views', () => {
     expect((stepSnap['catalog'] as Array<{ cid: string }>)[0]?.cid).toBe('bafkstep')
     expect(stepSnap['launches']).toHaveLength(1)
     expect(stepSnap['burn']).toHaveLength(0)
+  })
+
+  it('reports liveTs and liveAgeMs honestly in buildSnapshot', () => {
+    const now = 1_700_000_050_000
+    const emptySnap = buildSnapshot([], EMPTY_LIVE, {}, now)
+    expect(emptySnap['liveTs']).toBeNull()
+    expect(emptySnap['liveAgeMs']).toBeNull()
+
+    const liveSnap = buildSnapshot([], { ...EMPTY_LIVE, ts: now - 12_500 }, {}, now)
+    expect(liveSnap['liveTs']).toBe(now - 12_500)
+    expect(liveSnap['liveAgeMs']).toBe(12_500)
+  })
+})
+
+describe('observatory HTTP server', () => {
+  it('serves /, /snapshot, /health, HEAD, 204 favicon, 404 JSON, and 405 on POST with no-store headers', async () => {
+    expect(formatServeHelp()).toContain('OBSERVATORY_DIR')
+    expect(formatServeHelp()).toContain('GET /health')
+
+    const dir = join(mkdtempSync(join(tmpdir(), 'obs-srv-')), 'observatory')
+    const store = new ObservatoryStore(dir)
+    store.writeLive({
+      ...EMPTY_LIVE,
+      ts: Date.now(),
+      status: [{ program: 'prowlarr', state: 'RUNNING' }],
+    })
+
+    const server = createObservatoryServer({ dir })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    const { port } = server.address() as AddressInfo
+    const base = `http://127.0.0.1:${port}`
+    try {
+      const healthRes = await fetch(`${base}/health`)
+      expect(healthRes.status).toBe(200)
+      expect(healthRes.headers.get('cache-control')).toBe('no-store')
+      const healthBody = await healthRes.json() as { ok: boolean; summary: string; ageText: string }
+      expect(healthBody.ok).toBe(true)
+      expect(healthBody.summary).toContain('Healthy')
+      expect(healthBody.ageText).toBeDefined()
+
+      const headHealth = await fetch(`${base}/health`, { method: 'HEAD' })
+      expect(headHealth.status).toBe(200)
+
+      const snapRes = await fetch(`${base}/snapshot?since=7d`)
+      expect(snapRes.status).toBe(200)
+      expect(snapRes.headers.get('cache-control')).toBe('no-store')
+      const snapBody = await snapRes.json() as { liveTs: number | null; liveAgeMs: number | null }
+      expect(typeof snapBody.liveTs).toBe('number')
+      expect(typeof snapBody.liveAgeMs).toBe('number')
+
+      const htmlRes = await fetch(`${base}/`)
+      expect(htmlRes.status).toBe(200)
+      expect(await htmlRes.text()).toContain('OpenFileBot Fleet')
+
+      const favRes = await fetch(`${base}/favicon.ico`)
+      expect(favRes.status).toBe(204)
+
+      const notFound = await fetch(`${base}/nonexistent`)
+      expect(notFound.status).toBe(404)
+      const nfBody = await notFound.json() as { endpoints: string[] }
+      expect(nfBody.endpoints).toContain('/health')
+
+      const postRes = await fetch(`${base}/snapshot`, { method: 'POST' })
+      expect(postRes.status).toBe(405)
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
   })
 })
