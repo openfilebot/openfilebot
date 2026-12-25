@@ -52,7 +52,7 @@ export interface ExecuteDeps extends ReadDeps {
 /** 0x-prefixed 20-byte address, or an actionable error (never echoes input). */
 export function assertAddress(value: unknown, field: string): `0x${string}` {
   if (typeof value !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(value)) {
-    throw new Error(`dsh-bankr-launch: ${field} must be a 0x-prefixed 20-byte address`)
+    throw new Error(`dsh-bankr-launch: ${field} must be a 0x-prefixed 20-byte address (42 chars: 0x + 40 hex digits)`)
   }
   return value as `0x${string}`
 }
@@ -65,7 +65,21 @@ export function big(value: unknown, field: string): bigint {
     if (typeof value === 'string' && /^-?\d+$/.test(value.trim())) return BigInt(value.trim())
     if (typeof value === 'number' && Number.isSafeInteger(value)) return BigInt(value)
   } catch { /* fall through to the error below */ }
-  throw new Error(`dsh-bankr-launch: ${field} must be a decimal-string integer`)
+  if (typeof value === 'number' && !Number.isSafeInteger(value)) {
+    throw new Error(
+      `dsh-bankr-launch: ${field} must be a decimal-string integer in smallest base units `
+      + '(quote large wei amounts as strings, e.g. "10000000000000000", because JSON numbers >2^53 lose precision)',
+    )
+  }
+  if (typeof value === 'string' && /^-?\d+\.\d+$/.test(value.trim())) {
+    throw new Error(
+      `dsh-bankr-launch: ${field} must be a decimal-string integer in smallest base units `
+      + '(no decimal point — convert whole tokens to base units, e.g. "10000000000000000" for 0.01 of an 18-decimal token)',
+    )
+  }
+  throw new Error(
+    `dsh-bankr-launch: ${field} must be a decimal-string integer in smallest base units (e.g. "10000000000000000")`,
+  )
 }
 
 /** Plain number for bps/pips/seconds fields; decimal-string integers are
@@ -77,7 +91,107 @@ export function num(value: unknown, field: string): number {
     const n = Number(value.trim())
     if (Number.isSafeInteger(n)) return n
   }
-  throw new Error(`dsh-bankr-launch: ${field} must be a number or decimal-string integer`)
+  throw new Error(
+    `dsh-bankr-launch: ${field} must be a number or decimal-string integer (whole integer units such as bps/pips/seconds, e.g. 200)`,
+  )
+}
+
+/** Resolve the native gas currency metadata for a Bankr launch chain. */
+function nativeCurrencyOf(chain: LaunchChain): { symbol: string; decimals: number } {
+  const native = CHAINS[chain]?.viemChain?.nativeCurrency
+  return {
+    symbol: native?.symbol ?? 'ETH',
+    decimals: native?.decimals ?? 18,
+  }
+}
+
+/**
+ * Format a decimal-string or bigint smallest-unit quantity into a readable
+ * amount while keeping the exact raw base units visible for auditability.
+ */
+export function formatBaseUnits(
+  raw: string | bigint | undefined,
+  decimals = 18,
+  symbol?: string,
+): string {
+  if (raw === undefined) return 'unknown'
+  const rawStr = typeof raw === 'bigint' ? raw.toString() : raw.trim()
+  if (!/^-?\d+$/.test(rawStr)) return rawStr
+  const value = BigInt(rawStr)
+  const negative = value < 0n
+  const abs = negative ? -value : value
+  const suffix = symbol ? ` ${symbol}` : ''
+  if (abs === 0n) return `0${suffix}`
+  const divisor = 10n ** BigInt(decimals)
+  const whole = abs / divisor
+  const frac = abs % divisor
+  let human: string
+  if (frac === 0n) {
+    human = `${negative ? '-' : ''}${whole.toString()}`
+  } else {
+    const fracStr = frac.toString().padStart(decimals, '0').replace(/0+$/, '')
+    const capped = fracStr.slice(0, 6).replace(/0+$/, '')
+    if (capped.length === 0) {
+      human = whole === 0n ? `${negative ? '-' : ''}<0.000001` : `${negative ? '-' : ''}${whole.toString()}`
+    } else {
+      human = `${negative ? '-' : ''}${whole.toString()}.${capped}`
+    }
+  }
+  const unitName = decimals === 18 && (symbol === 'ETH' || symbol === 'BNB') ? 'wei' : 'base units'
+  return `${human}${suffix} (${rawStr} ${unitName})`
+}
+
+/**
+ * Classify common viem / RPC / `@bankr/launch-sdk` failures into actionable
+ * recovery messages telling callers what failed and which tool/parameter fixes
+ * it. Existing `dsh-bankr-launch:` validation errors pass through unchanged.
+ */
+export function translateBankrError(tool: string, opts: ChainOpts, cause: unknown): Error {
+  if (cause instanceof Error && cause.message.startsWith('dsh-bankr-launch:')) return cause
+  const raw = cause instanceof Error ? cause.message : String(cause)
+  const { symbol: nativeSymbol } = nativeCurrencyOf(opts.chain)
+  const isExecute = tool === 'bankr_launch' || tool === 'bankr_register_pad' || tool === 'bankr_claim' || tool === 'bankr_claim_all'
+
+  if (/insufficient funds|exceeds the balance|gas \* price \+ value|INSUFFICIENT_FUNDS/i.test(raw)) {
+    return new Error(
+      `dsh-bankr-launch (${tool} on ${opts.chain}): insufficient native ${nativeSymbol} for gas or value — `
+      + `check balances with get_balances {"live":true} (or wallet_info for the funding address), `
+      + `fund the signing wallet on ${opts.chain} (chainId ${opts.chainId}), or lower/omit devBuyAmount. (${raw})`,
+      { cause },
+    )
+  }
+  if (/ERC20InsufficientBalance|transfer amount exceeds balance|ERC20InsufficientAllowance|insufficient allowance/i.test(raw)) {
+    return new Error(
+      `dsh-bankr-launch (${tool} on ${opts.chain}): insufficient quote token balance or allowance — `
+      + 'check token balances with get_balances {"live":true}, lower/omit devBuyAmount, or choose another quote listed in bankr_status. '
+      + `(${raw})`,
+      { cause },
+    )
+  }
+  if (/AUTHORIZATION_INVALID|UnauthorizedPad|InvalidLaunchpad|launchpad.*not found|pad 0/i.test(raw)) {
+    return new Error(
+      `dsh-bankr-launch (${tool} on ${opts.chain}): launchpad rejected authorization — `
+      + 'Bankr pad 0 and signer-gated pads cannot be used directly; call bankr_register_pad to create your own open launchpad, '
+      + `or inspect available pad terms with bankr_status. (${raw})`,
+      { cause },
+    )
+  }
+  if (tool === 'bankr_claim_all' && /fork|not available|unsupported/i.test(raw)) {
+    return new Error(
+      `dsh-bankr-launch (bankr_claim_all on ${opts.chain}): bulk index claims are unavailable on fork RPCs — `
+      + `call bankr_claim {"token":"0x..."} per token instead. (${raw})`,
+      { cause },
+    )
+  }
+  if (/fetch failed|ECONNREFUSED|ETIMEDOUT|HTTP request failed|status: 429|timed out/i.test(raw)) {
+    return new Error(
+      `dsh-bankr-launch (${tool} on ${opts.chain}): RPC/network request failed — `
+      + 'verify rpcUrl in bankr-launch config (or FORK_RPC env) and retry'
+      + `${isExecute ? ' (the attempt ledger prevents duplicate sends)' : ''}. (${raw})`,
+      { cause },
+    )
+  }
+  return cause instanceof Error ? cause : new Error(`dsh-bankr-launch (${tool} on ${opts.chain}): ${raw}`, { cause })
 }
 
 /** Recursively render bigints as decimal strings (Infinity-safe) for tool output.
@@ -319,30 +433,34 @@ export interface StatusArgs {
  * registering, or launching. */
 export async function statusTool(deps: ReadDeps, args: StatusArgs): Promise<unknown> {
   const caps = CHAINS[deps.opts.chain]
-  const status = await deps.client.status()
-  const settings = deps.client.contracts().settings
-  const [levers] = await Promise.all([settings.levers()])
   const padId = args.launchpadId !== undefined
     ? parseLaunchpadId(args.launchpadId, 'launchpadId')
     : deps.opts.launchpadId
-  const pad = padId === undefined ? undefined : await settings.pad(padId)
-  return jsonSafe({
-    chain: caps.chain,
-    chainId: caps.chainId,
-    quotes: Object.fromEntries(
-      Object.entries(caps.quotes).map(([symbol, q]) => [symbol, { address: q.address, decimals: q.decimals }]),
-    ),
-    defaultQuote: caps.defaultQuote,
-    status,
-    registrationBondWei: (levers as { registrationBondWei?: bigint }).registrationBondWei,
-    levers,
-    ...(padId === undefined ? {} : { launchpadId: padId.toString(), pad }),
-    note: status.paused
-      ? 'Launches are paused at the factory — nothing can launch right now.'
-      : status.gated
-        ? 'Only Bankr\'s own launchpad (0) may launch here; own-pad launches are gated off.'
-        : 'Own-pad launches are open (register one with bankr_register_pad, or pass an open launchpadId).',
-  })
+  try {
+    const status = await deps.client.status()
+    const settings = deps.client.contracts().settings
+    const [levers] = await Promise.all([settings.levers()])
+    const pad = padId === undefined ? undefined : await settings.pad(padId)
+    return jsonSafe({
+      chain: caps.chain,
+      chainId: caps.chainId,
+      quotes: Object.fromEntries(
+        Object.entries(caps.quotes).map(([symbol, q]) => [symbol, { address: q.address, decimals: q.decimals }]),
+      ),
+      defaultQuote: caps.defaultQuote,
+      status,
+      registrationBondWei: (levers as { registrationBondWei?: bigint }).registrationBondWei,
+      levers,
+      ...(padId === undefined ? {} : { launchpadId: padId.toString(), pad }),
+      note: status.paused
+        ? 'Launches are paused at the factory — nothing can launch right now.'
+        : status.gated
+          ? 'Only Bankr\'s own launchpad (0) may launch here; own-pad launches are gated off.'
+          : 'Own-pad launches are open (register one with bankr_register_pad, or pass an open launchpadId).',
+    })
+  } catch (err) {
+    throw translateBankrError('bankr_status', deps.opts, err)
+  }
 }
 
 /** Dry-run: the validated plan with predicted token/pool, frozen terms,
@@ -354,13 +472,17 @@ export async function planTool(deps: ReadDeps, args: LaunchArgs): Promise<unknow
     : assertAddress(args.launcher, 'launcher')) as `0x${string}` | undefined
   if (launcher === undefined) {
     throw new Error(
-      "dsh-bankr-launch: bankr_plan needs a launcher address — pass 'launcher' or "
-      + "configure a 'wallet' (its address becomes the launcher)",
+      "dsh-bankr-launch: bankr_plan needs a launcher address — pass 'launcher' (0x...) or "
+      + "configure 'wallet' under bankr-launch in cordis.patch.yml (its address becomes the launcher)",
     )
   }
   const input = buildLaunchInput(args, launcher, deps.opts)
-  const plan = await deps.client.plan(input)
-  return jsonSafe(plan)
+  try {
+    const plan = await deps.client.plan(input)
+    return jsonSafe(plan)
+  } catch (err) {
+    throw translateBankrError('bankr_plan', deps.opts, err)
+  }
 }
 
 /** Send a launch: the SDK approves any ERC-20 dev buy, simulates, sends,
@@ -370,12 +492,16 @@ export async function launchTool(deps: ExecuteDeps, args: LaunchArgs): Promise<u
   if (args.launcher !== undefined && assertAddress(args.launcher, 'launcher') !== deps.account) {
     throw new Error(
       'dsh-bankr-launch: launcher must be the signing wallet address '
-      + `(${deps.account}); the signed account is msg.sender at the factory`,
+      + `(${deps.account}); omit launcher or pass ${deps.account} because the signed account is msg.sender at the factory`,
     )
   }
   const input = buildLaunchInput(args, deps.account, deps.opts, { deterministicSalt: true })
-  const result = await deps.client.launch(input)
-  return jsonSafe(result)
+  try {
+    const result = await deps.client.launch(input)
+    return jsonSafe(result)
+  } catch (err) {
+    throw translateBankrError('bankr_launch', deps.opts, err)
+  }
 }
 
 export interface LaunchInfoArgs {
@@ -389,20 +515,24 @@ export interface LaunchInfoArgs {
 export async function launchInfoTool(deps: ReadDeps, args: LaunchInfoArgs): Promise<unknown> {
   const token = assertAddress(args.token, 'token')
   const account = args.account === undefined ? undefined : assertAddress(args.account, 'account')
-  const info = await deps.client.launchInfo(token)
-  if (info === null) {
-    return jsonSafe({
-      token,
-      info: null,
-      note: `not a Bankr launch on ${deps.opts.chain} (chain ${deps.opts.chainId})`,
-    })
+  try {
+    const info = await deps.client.launchInfo(token)
+    if (info === null) {
+      return jsonSafe({
+        token,
+        info: null,
+        note: `not a Bankr launch on ${deps.opts.chain} (chain ${deps.opts.chainId})`,
+      })
+    }
+    const [trading, fees, index] = await Promise.all([
+      deps.client.tradingStatus(token),
+      deps.client.fees.get(token, account),
+      deps.client.index.launch(token).catch(() => null),
+    ])
+    return jsonSafe({ token, info, trading, fees, index })
+  } catch (err) {
+    throw translateBankrError('bankr_launch_info', deps.opts, err)
   }
-  const [trading, fees, index] = await Promise.all([
-    deps.client.tradingStatus(token),
-    deps.client.fees.get(token, account),
-    deps.client.index.launch(token).catch(() => null),
-  ])
-  return jsonSafe({ token, info, trading, fees, index })
 }
 
 export interface LaunchesArgs {
@@ -432,8 +562,12 @@ export async function launchesTool(deps: ReadDeps, args: LaunchesArgs): Promise<
   if (args.limit !== undefined) {
     query.limit = Math.min(100, Math.max(1, Math.round(num(args.limit, 'limit'))))
   }
-  const page = await deps.client.index.launches(query as never)
-  return jsonSafe(page)
+  try {
+    const page = await deps.client.index.launches(query as never)
+    return jsonSafe(page)
+  } catch (err) {
+    throw translateBankrError('bankr_launches', deps.opts, err)
+  }
 }
 
 export interface RegisterPadArgs {
@@ -457,7 +591,7 @@ async function sendTx(deps: ExecuteDeps, tx: { to: `0x${string}`; data: `0x${str
   })
   const receipt = await waitForTransactionReceipt(deps.client.publicClient as never, { hash })
   if (receipt.status !== 'success') {
-    throw new Error(`dsh-bankr-launch: transaction ${hash} reverted`)
+    throw new Error(`dsh-bankr-launch: transaction ${hash} reverted on ${deps.opts.chain}`)
   }
   return receipt
 }
@@ -474,25 +608,37 @@ export async function registerPadTool(deps: ExecuteDeps, args: RegisterPadArgs):
   if (payees.length === 0) {
     throw new Error('dsh-bankr-launch: payees must list at least one pad payee')
   }
-  const status = await deps.client.status()
-  if (status.paused) throw new Error('dsh-bankr-launch: launches are paused at the factory; cannot register a launchpad')
-  if (status.gated) throw new Error("dsh-bankr-launch: only Bankr's own launchpad may launch here (gated); cannot register a launchpad")
-  const launchpads = deps.client.contracts().launchpads
-  const tx = await launchpads.register({
-    operator,
-    payees,
-    ...(args.metadataUri === undefined ? {} : { metadataUri: args.metadataUri }),
-  })
-  const receipt = await sendTx(deps, tx)
-  const launchpadId = launchpads.launchpadIdFromReceipt(receipt)
-  return jsonSafe({
-    launchpadId: launchpadId.toString(),
-    txHash: receipt.transactionHash,
-    operator,
-    payees,
-    bondWei: tx.value.toString(),
-    note: 'Pass this launchpadId to bankr_plan/bankr_launch (or set config launchpadId) — launches on your own open pad need no signature.',
-  })
+  try {
+    const status = await deps.client.status()
+    if (status.paused) {
+      throw new Error(
+        `dsh-bankr-launch: launches are paused at the factory on ${deps.opts.chain}; cannot register a launchpad — check bankr_status later before retrying`,
+      )
+    }
+    if (status.gated) {
+      throw new Error(
+        `dsh-bankr-launch: only Bankr's own launchpad may launch on ${deps.opts.chain} (factory is gated); cannot register a launchpad — check bankr_status or switch to an open chain`,
+      )
+    }
+    const launchpads = deps.client.contracts().launchpads
+    const tx = await launchpads.register({
+      operator,
+      payees,
+      ...(args.metadataUri === undefined ? {} : { metadataUri: args.metadataUri }),
+    })
+    const receipt = await sendTx(deps, tx)
+    const launchpadId = launchpads.launchpadIdFromReceipt(receipt)
+    return jsonSafe({
+      launchpadId: launchpadId.toString(),
+      txHash: receipt.transactionHash,
+      operator,
+      payees,
+      bondWei: tx.value.toString(),
+      note: 'Pass this launchpadId to bankr_plan/bankr_launch (or set config launchpadId) — launches on your own open pad need no signature.',
+    })
+  } catch (err) {
+    throw translateBankrError('bankr_register_pad', deps.opts, err)
+  }
 }
 
 export interface ClaimArgs {
@@ -509,36 +655,321 @@ export async function claimTool(deps: ExecuteDeps, args: ClaimArgs): Promise<unk
   const token = assertAddress(args.token, 'token')
   const account = args.account === undefined ? deps.account : assertAddress(args.account, 'account')
   if (args.side !== undefined && args.side !== 'token' && args.side !== 'quote') {
-    throw new Error('dsh-bankr-launch: side must be "token" or "quote"')
+    throw new Error('dsh-bankr-launch: side must be "token" or "quote" (or omit side to claim both)')
   }
-  const before = await deps.client.fees.get(token, account)
-  const txs = await deps.client.fees.buildClaim(token, account, args.side === undefined ? undefined : { side: args.side })
-  const txHashes: string[] = []
-  for (const tx of txs) {
-    const receipt = await sendTx(deps, tx)
-    txHashes.push(receipt.transactionHash)
+  try {
+    const before = await deps.client.fees.get(token, account)
+    const txs = await deps.client.fees.buildClaim(token, account, args.side === undefined ? undefined : { side: args.side })
+    const txHashes: string[] = []
+    for (const tx of txs) {
+      const receipt = await sendTx(deps, tx)
+      txHashes.push(receipt.transactionHash)
+    }
+    return jsonSafe({
+      token,
+      account,
+      side: args.side ?? 'both',
+      claimableTokenBefore: before.claimableToken,
+      claimableQuoteBefore: before.claimableQuote,
+      txHashes,
+    })
+  } catch (err) {
+    throw translateBankrError('bankr_claim', deps.opts, err)
   }
-  return jsonSafe({
-    token,
-    account,
-    side: args.side ?? 'both',
-    claimableTokenBefore: before.claimableToken,
-    claimableQuoteBefore: before.claimableQuote,
-    txHashes,
-  })
 }
 
 /** Claim everything the account is owed on this chain (all launches plus
  * pull balances), per Bankr's account index. Refused on forks. */
 export async function claimAllTool(deps: ExecuteDeps, args: { account?: string }): Promise<unknown> {
   const account = args.account === undefined ? deps.account : assertAddress(args.account, 'account')
-  const { txs, plan } = await deps.client.fees.buildClaimAll(account)
-  const txHashes: string[] = []
-  for (const tx of txs) {
-    const receipt = await sendTx(deps, tx)
-    txHashes.push(receipt.transactionHash)
+  try {
+    const { txs, plan } = await deps.client.fees.buildClaimAll(account)
+    const txHashes: string[] = []
+    for (const tx of txs) {
+      const receipt = await sendTx(deps, tx)
+      txHashes.push(receipt.transactionHash)
+    }
+    return jsonSafe({ account, txHashes, plan })
+  } catch (err) {
+    throw translateBankrError('bankr_claim_all', deps.opts, err)
   }
-  return jsonSafe({ account, txHashes, plan })
+}
+
+// ── Model-facing text renderers (progressive disclosure: readable units + Next) ──
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : {}
+}
+
+function asString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined
+}
+
+function detailsBlock(value: unknown): string {
+  return `Details:\n${JSON.stringify(value, null, 2)}`
+}
+
+/** Render `bankr_status` with readable bond units, quote summary, and clear next step. */
+export function renderBankrStatus(value: unknown, opts: ChainOpts): { type: 'text'; text: string }[] {
+  const data = asRecord(value)
+  const chain = asString(data.chain) ?? opts.chain
+  const chainId = typeof data.chainId === 'number' ? data.chainId : opts.chainId
+  const status = asRecord(data.status)
+  const paused = status.paused === true
+  const gated = status.gated === true
+  const stateLabel = paused ? 'PAUSED' : gated ? 'GATED (Bankr pad 0 only)' : 'OPEN'
+  const native = nativeCurrencyOf(opts.chain)
+  const bondText = formatBaseUnits(asString(data.registrationBondWei), native.decimals, native.symbol)
+  const defaultQuote = asString(data.defaultQuote)
+  const quotesObj = asRecord(data.quotes)
+  const quotesList = Object.entries(quotesObj)
+    .map(([sym, meta]) => {
+      const q = asRecord(meta)
+      const dec = typeof q.decimals === 'number' ? `${q.decimals} dec` : '?'
+      return `${sym} (${dec}${sym === defaultQuote ? ', default' : ''})`
+    })
+    .join(', ')
+  const padId = asString(data.launchpadId)
+  const lines = [
+    `Bankr factory on ${chain} (chainId ${chainId}): ${stateLabel}`,
+    `- Registration bond: ${bondText}`,
+    `- Supported quotes: ${quotesList || defaultQuote || 'none'}`,
+  ]
+  if (padId !== undefined) {
+    lines.push(`- Launchpad #${padId}: ${data.pad !== undefined && data.pad !== null ? 'loaded (see pad terms below)' : 'not found'}`)
+  }
+  const next = paused
+    ? 'Next: wait until the factory unpauses and re-check with bankr_status.'
+    : gated
+      ? 'Next: own-pad launches are disabled on this chain; switch to an open chain (e.g. base) or re-check bankr_status later.'
+      : padId !== undefined
+        ? `Next: call bankr_plan with launchpadId "${padId}" to dry-run launch terms before spending gas.`
+        : 'Next: call bankr_register_pad once to create your own open launchpad (pad 0 is Bankr-signed), or pass an existing open launchpadId to bankr_plan.'
+  lines.push(next)
+  lines.push(detailsBlock(value))
+  return [{ type: 'text', text: lines.join('\n') }]
+}
+
+/** Render `bankr_plan` dry-run with predicted addresses, gas/approval overview, and next step. */
+export function renderBankrPlan(value: unknown, opts: ChainOpts): { type: 'text'; text: string }[] {
+  const data = asRecord(value)
+  const predictedToken = asString(data.predictedToken) ?? 'unknown'
+  const poolId = asString(data.poolId)
+  const launchpadId = asString(data.launchpadId) ?? opts.launchpadId?.toString()
+  const approvals = Array.isArray(data.approvals) ? data.approvals : undefined
+  const gasEstimate = asString(data.gasEstimate) ?? (typeof data.gasEstimate === 'number' ? String(data.gasEstimate) : undefined)
+  const lines = [
+    `Bankr launch dry-run on ${opts.chain} (chainId ${opts.chainId}) — NO transaction sent:`,
+    `- Predicted token: ${predictedToken}${launchpadId ? ` (launchpad #${launchpadId})` : ''}`,
+  ]
+  if (poolId !== undefined) lines.push(`- Pool ID: ${poolId}`)
+  if (approvals !== undefined) lines.push(`- ERC-20 approvals required: ${approvals.length}`)
+  if (gasEstimate !== undefined) lines.push(`- Estimated gas: ${gasEstimate}`)
+  lines.push(
+    'Next: review the frozen terms below (immutable once mined) and check wallet funds with get_balances {"live":true}; '
+    + 'call bankr_launch immediately with the same arguments when ready (plans go stale if ticks move).',
+  )
+  lines.push(detailsBlock(value))
+  return [{ type: 'text', text: lines.join('\n') }]
+}
+
+/** Render `bankr_launch` commit or on-chain verified replay with token/tx identifiers and next step. */
+export function renderBankrLaunch(value: unknown, opts: ChainOpts): { type: 'text'; text: string }[] {
+  const data = asRecord(value)
+  const token = asString(data.token) ?? 'unknown'
+  const symbol = asString(data.symbol)
+  const txHash = asString(data.txHash) ?? 'unknown'
+  const launchpadId = asString(data.launchpadId)
+  const poolId = asString(data.poolId)
+  const verifiedReplay = txHash.startsWith('unknown:verified-on-chain:')
+  const header = verifiedReplay
+    ? `Bankr launch already committed on ${opts.chain} (chainId ${opts.chainId}) — verified on-chain via deterministic salt (no duplicate tx sent):`
+    : `Bankr token launched on ${opts.chain} (chainId ${opts.chainId}):`
+  const lines = [
+    header,
+    `- Token${symbol ? ` (${symbol})` : ''}: ${token}${launchpadId ? ` (launchpad #${launchpadId})` : ''}`,
+    `- Transaction: ${txHash}`,
+  ]
+  if (poolId !== undefined) lines.push(`- Pool ID: ${poolId}`)
+  lines.push(
+    `Next: call bankr_launch_info {"token":"${token}"} to check live pool/trading/index status, `
+    + `and call bankr_claim {"token":"${token}"} later once trading fees exceed gas.`,
+  )
+  lines.push(detailsBlock(value))
+  return [{ type: 'text', text: lines.join('\n') }]
+}
+
+/** Render `bankr_register_pad` with the new launchpadId, readable bond paid, and next step. */
+export function renderBankrRegisterPad(value: unknown, opts: ChainOpts): { type: 'text'; text: string }[] {
+  const data = asRecord(value)
+  const launchpadId = asString(data.launchpadId) ?? 'unknown'
+  const txHash = asString(data.txHash) ?? 'unknown'
+  const operator = asString(data.operator) ?? 'unknown'
+  const native = nativeCurrencyOf(opts.chain)
+  const bondText = formatBaseUnits(asString(data.bondWei), native.decimals, native.symbol)
+  const lines = [
+    `Bankr open launchpad #${launchpadId} registered on ${opts.chain} (chainId ${opts.chainId}):`,
+    `- Operator: ${operator}`,
+    `- Bond paid: ${bondText}`,
+    `- Transaction: ${txHash}`,
+    `Next: pass launchpadId "${launchpadId}" to bankr_plan and bankr_launch (or set launchpadId: "${launchpadId}" in bankr-launch config).`,
+    detailsBlock(value),
+  ]
+  return [{ type: 'text', text: lines.join('\n') }]
+}
+
+/** Look up known quote token symbol and decimals from the chain's quote table. */
+function resolveQuoteMeta(chain: LaunchChain, quoteRef: unknown): { symbol: string; decimals: number } | undefined {
+  if (typeof quoteRef !== 'string' || quoteRef.trim() === '') return undefined
+  const needle = quoteRef.trim().toLowerCase()
+  const quotes = CHAINS[chain]?.quotes ?? {}
+  for (const [symbol, meta] of Object.entries(quotes)) {
+    if (symbol.toLowerCase() === needle || meta.address.toLowerCase() === needle) {
+      return { symbol, decimals: meta.decimals }
+    }
+  }
+  return undefined
+}
+
+/** Render `bankr_launch_info` with live trading/fee/index status and next step. */
+export function renderBankrLaunchInfo(value: unknown, opts: ChainOpts): { type: 'text'; text: string }[] {
+  const data = asRecord(value)
+  const token = asString(data.token) ?? 'unknown'
+  if (data.info === null || data.info === undefined) {
+    return [{
+      type: 'text',
+      text: [
+        `Token ${token} is NOT a Bankr launch on ${opts.chain} (chainId ${opts.chainId}).`,
+        `Next: verify the token address and configured chain, or search Bankr's index with bankr_launches {"q":"${token}"}.`,
+        detailsBlock(value),
+      ].join('\n'),
+    }]
+  }
+  const info = asRecord(data.info)
+  const trading = asRecord(data.trading)
+  const fees = asRecord(data.fees)
+  const claimableToken = asString(fees.claimableToken) ?? '0'
+  const claimableQuote = asString(fees.claimableQuote) ?? '0'
+  const hasClaimable = claimableToken !== '0' || claimableQuote !== '0'
+  const launchpadId = asString(info.launchpadId)
+  const quoteMeta = resolveQuoteMeta(opts.chain, info.quote ?? info.quoteToken)
+  const quoteText = quoteMeta !== undefined
+    ? formatBaseUnits(claimableQuote, quoteMeta.decimals, quoteMeta.symbol)
+    : (claimableQuote === '0' ? '0' : `${claimableQuote} base units`)
+  const tradingText = typeof trading.started === 'boolean'
+    ? (trading.started ? 'live' : 'not yet started')
+    : 'see trading details'
+  const indexText = data.index !== null && data.index !== undefined
+    ? 'indexed'
+    : 'pending index (normal until ~5 confirmations; chain data above is authoritative)'
+  const lines = [
+    `Bankr launch ${token} on ${opts.chain} (chainId ${opts.chainId})${launchpadId ? ` (launchpad #${launchpadId})` : ''}:`,
+    `- Trading: ${tradingText} | Index: ${indexText}`,
+    `- Claimable fees: token ${formatBaseUnits(claimableToken, 18)}, quote ${quoteText}`,
+    hasClaimable
+      ? `Next: call bankr_claim {"token":"${token}"} if claimable fees justify gas (or bankr_claim_all across all launches).`
+      : 'Next: nothing claimable yet — wait until trading fees exceed gas before calling bankr_claim.',
+    detailsBlock(value),
+  ]
+  return [{ type: 'text', text: lines.join('\n') }]
+}
+
+/** Render `bankr_launches` index page with concise listing, empty-state guidance, and pagination pointer. */
+export function renderBankrLaunches(
+  value: unknown,
+  opts: ChainOpts,
+  args?: { visibility?: string },
+): { type: 'text'; text: string }[] {
+  const data = asRecord(value)
+  const launches = Array.isArray(data.launches) ? data.launches : []
+  const nextCursor = asString(data.nextCursor)
+  const lines: string[] = [
+    `Bankr launch index on ${opts.chain} (chainId ${opts.chainId}): ${launches.length} launch${launches.length === 1 ? '' : 'es'} returned`,
+  ]
+  if (launches.length === 0) {
+    if ((opts.chain === 'ethereum' || opts.chain === 'bnb') && args?.visibility !== 'all') {
+      lines.push(
+        `Next: launches on ${opts.chain} are hidden by default in Bankr's index — retry bankr_launches with {"visibility":"all"}.`,
+      )
+    } else {
+      lines.push(
+        'Next: widen or clear filters, or call bankr_launch_info with a known 0x token address for immediate on-chain state (fresh launches take ~5 confirmations to index).',
+      )
+    }
+  } else {
+    for (const item of launches.slice(0, 10)) {
+      const row = asRecord(item)
+      const addr = asString(row.tokenAddress) ?? asString(row.token) ?? 'unknown'
+      const sym = asString(row.symbol) ?? '?'
+      const name = asString(row.name)
+      lines.push(`- ${sym}${name ? ` (${name})` : ''}: ${addr}`)
+    }
+    if (launches.length > 10) {
+      lines.push(`- …and ${launches.length - 10} more in Details below`)
+    }
+    if (nextCursor !== undefined) {
+      lines.push(`Next: pass {"cursor":"${nextCursor}"} to bankr_launches for the next page, or pass any token address to bankr_launch_info.`)
+    } else {
+      lines.push('Next: pass any token address above to bankr_launch_info for live pool, trading, and claimable fee details.')
+    }
+  }
+  lines.push(detailsBlock(value))
+  return [{ type: 'text', text: lines.join('\n') }]
+}
+
+/** Render `bankr_claim` with tx hashes, pre-claim fees, replay clarity, and next step. */
+export function renderBankrClaim(value: unknown, opts: ChainOpts): { type: 'text'; text: string }[] {
+  const data = asRecord(value)
+  const token = asString(data.token) ?? 'unknown'
+  const account = asString(data.account) ?? 'unknown'
+  const side = asString(data.side) ?? 'both'
+  const singleTx = asString(data.txHash)
+  if (singleTx !== undefined && singleTx.startsWith('unknown:verified-by-fee-state:')) {
+    return [{
+      type: 'text',
+      text: [
+        `Bankr fees for ${token} on ${opts.chain} (${account}) are already claimed on-chain (0 claimable remaining — no duplicate tx sent).`,
+        'Next: call get_balances {"live":true} to check wallet balances, or bankr_launch_info to inspect ongoing trading fees.',
+        detailsBlock(value),
+      ].join('\n'),
+    }]
+  }
+  const txHashes = Array.isArray(data.txHashes) ? data.txHashes.map(String) : []
+  const tokenBefore = asString(data.claimableTokenBefore) ?? '0'
+  const quoteBefore = asString(data.claimableQuoteBefore) ?? '0'
+  const quoteBeforeText = quoteBefore === '0' ? '0' : `${quoteBefore} base units`
+  const lines = txHashes.length === 0
+    ? [
+        `No claim transactions sent for ${token} on ${opts.chain} — nothing claimable for ${account} (side: ${side}).`,
+        `Next: call bankr_launch_info {"token":"${token}"} to inspect fee state before claiming again.`,
+      ]
+    : [
+        `Claimed Bankr fees for ${token} on ${opts.chain} (chainId ${opts.chainId}) -> ${account} (side: ${side}):`,
+        `- Pre-claim claimable: token ${formatBaseUnits(tokenBefore, 18)}, quote ${quoteBeforeText}`,
+        `- Transactions (${txHashes.length}): ${txHashes.join(', ')}`,
+        'Next: call get_balances {"live":true,"sync":true} to confirm updated wallet balances in treasury.',
+      ]
+  lines.push(detailsBlock(value))
+  return [{ type: 'text', text: lines.join('\n') }]
+}
+
+/** Render `bankr_claim_all` batch sweep summary and next step. */
+export function renderBankrClaimAll(value: unknown, opts: ChainOpts): { type: 'text'; text: string }[] {
+  const data = asRecord(value)
+  const account = asString(data.account) ?? 'unknown'
+  const txHashes = Array.isArray(data.txHashes) ? data.txHashes.map(String) : []
+  const lines = txHashes.length === 0
+    ? [
+        `No Bankr fees owed to ${account} on ${opts.chain} (chainId ${opts.chainId}) — 0 transactions sent.`,
+        'Next: check individual tokens with bankr_launch_info if a launch is newly deployed (<5 confirmations).',
+      ]
+    : [
+        `Swept all Bankr fees owed to ${account} on ${opts.chain} (chainId ${opts.chainId}) (${txHashes.length} tx):`,
+        `- Transactions: ${txHashes.join(', ')}`,
+        'Next: call get_balances {"live":true,"sync":true} to confirm swept balances in the wallet and treasury ledger.',
+      ]
+  lines.push(detailsBlock(value))
+  return [{ type: 'text', text: lines.join('\n') }]
 }
 
 // ── Exactly-once: attempt ledger + commit-point read-back ────────────────

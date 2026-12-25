@@ -10,17 +10,28 @@
 
 import { afterEach, describe, expect, it } from 'vitest'
 import { createPublicClient, custom, encodeAbiParameters } from 'viem'
+import { apply as applyBankr } from '../src/index.ts'
 import {
   big,
   buildLaunchInput,
   claimTool,
+  formatBaseUnits,
   jsonSafe,
   launchesTool,
   launchInfoTool,
   num,
   planTool,
   registerPadTool,
+  renderBankrClaim,
+  renderBankrClaimAll,
+  renderBankrLaunch,
+  renderBankrLaunches,
+  renderBankrLaunchInfo,
+  renderBankrPlan,
+  renderBankrRegisterPad,
+  renderBankrStatus,
   statusTool,
+  translateBankrError,
 } from '../src/tools.ts'
 import { resolveChainOpts } from '../src/chain.ts'
 import { assembleSignedTransaction } from '../src/wallet.ts'
@@ -145,7 +156,9 @@ describe('input validation helpers', () => {
     expect(big(1000, 'curveMint')).toBe(1000n)
     expect(big('1000', 'curveMint')).toBe(1000n)
     expect(() => big(1e21, 'curveMint')).toThrow('decimal-string integer')
+    expect(() => big(1e21, 'curveMint')).toThrow('quote large wei amounts')
     expect(() => big('12.5', 'amountIn')).toThrow('decimal-string integer')
+    expect(() => big('12.5', 'amountIn')).toThrow('no decimal point')
   })
 
   it('renders nested bigints as decimal strings and guards Infinity', () => {
@@ -355,5 +368,134 @@ describe('profile wiring', () => {
       expect(yml, file).toMatch(/- id: bankr-launch\n {2}config:\n {4}chain: base\n {4}chainId: 8453\n {4}rpcUrl: https:\/\/mainnet\.base\.org\n {4}wallet: agent/)
       expect(yml, file).not.toContain('royalty-router')
     }
+  })
+})
+
+describe('UX renderers, unit formatting, and error classification', () => {
+  it('formatBaseUnits formats readable quantities while keeping raw units', () => {
+    expect(formatBaseUnits('10000000000000000', 18, 'ETH')).toBe('0.01 ETH (10000000000000000 wei)')
+    expect(formatBaseUnits('25500000', 6, 'USDC')).toBe('25.5 USDC (25500000 base units)')
+    expect(formatBaseUnits('1', 18, 'ETH')).toBe('<0.000001 ETH (1 wei)')
+    expect(formatBaseUnits('0', 18, 'ETH')).toBe('0 ETH')
+  })
+
+  it('translateBankrError maps insufficient funds, ERC-20 shortfall, pad auth, fork claims, and RPC failures to recovery steps', () => {
+    const opts = baseOpts()
+    expect(translateBankrError('bankr_launch', opts, new Error('insufficient funds for gas * price + value')).message)
+      .toMatch(/insufficient native ETH.*get_balances.*wallet_info/)
+    expect(translateBankrError('bankr_launch', opts, new Error('ERC20InsufficientBalance')).message)
+      .toMatch(/insufficient quote token balance.*devBuyAmount.*bankr_status/)
+    expect(translateBankrError('bankr_launch', opts, new Error('AUTHORIZATION_INVALID on pad 0')).message)
+      .toMatch(/bankr_register_pad.*bankr_status/)
+    expect(translateBankrError('bankr_claim_all', opts, new Error('claimAll not available on fork')).message)
+      .toMatch(/bankr_claim/)
+    expect(translateBankrError('bankr_launch', opts, new Error('HTTP request failed: status: 429')).message)
+      .toMatch(/RPC\/network request failed.*attempt ledger/)
+    // Preserves existing dsh-bankr-launch validation errors unchanged
+    const own = new Error('dsh-bankr-launch: already clear')
+    expect(translateBankrError('bankr_plan', opts, own)).toBe(own)
+  })
+
+  it('renders readable summaries and next-step pointers across all 8 Bankr tools', async () => {
+    const opts = baseOpts()
+    const status = await statusTool(readDeps(stubClient()), { launchpadId: '7' })
+    const statusText = renderBankrStatus(status, opts)[0]!.text
+    expect(statusText).toContain('Bankr factory on base (chainId 8453): OPEN')
+    expect(statusText).toContain('0.01 ETH (10000000000000000 wei)')
+    expect(statusText).toContain('Next: call bankr_plan with launchpadId "7"')
+
+    const plan = await planTool(readDeps(stubClient()), launchArgs() as never)
+    const planText = renderBankrPlan(plan, opts)[0]!.text
+    expect(planText).toContain('NO transaction sent')
+    expect(planText).toContain(TOKEN)
+    expect(planText).toContain('get_balances')
+    expect(planText).toContain('bankr_launch')
+
+    const launchText = renderBankrLaunch({ token: TOKEN, symbol: 'TT', launchpadId: '7', txHash: `0x${'ab'.repeat(32)}` }, opts)[0]!.text
+    expect(launchText).toContain('Bankr token launched on base')
+    expect(launchText).toContain('bankr_launch_info')
+    const replayLaunchText = renderBankrLaunch({ token: TOKEN, symbol: 'TT', txHash: `unknown:verified-on-chain:${TOKEN}` }, opts)[0]!.text
+    expect(replayLaunchText).toContain('verified on-chain via deterministic salt')
+
+    const pad = await registerPadTool(executeDeps(stubClient()), {})
+    const padText = renderBankrRegisterPad(pad, opts)[0]!.text
+    expect(padText).toContain('launchpad #7 registered on base')
+    expect(padText).toContain('0.01 ETH')
+    expect(padText).toContain('bankr_plan')
+
+    const info = await launchInfoTool(readDeps(stubClient()), { token: TOKEN })
+    const infoText = renderBankrLaunchInfo(info, opts)[0]!.text
+    expect(infoText).toContain(`Bankr launch ${TOKEN} on base`)
+    expect(infoText).toContain('bankr_claim')
+    const strangerText = renderBankrLaunchInfo({ token: TOKEN, info: null }, opts)[0]!.text
+    expect(strangerText).toContain('NOT a Bankr launch on base')
+
+    const ethOpts = resolveChainOpts({ chain: 'ethereum' })
+    const emptyEthLaunches = renderBankrLaunches({ launches: [], nextCursor: null }, ethOpts)[0]!.text
+    expect(emptyEthLaunches).toContain('visibility":"all"')
+    const pagedLaunches = renderBankrLaunches({ launches: [{ tokenAddress: TOKEN, symbol: 'TT', name: 'Test' }], nextCursor: 'abc' }, opts)[0]!.text
+    expect(pagedLaunches).toContain('TT (Test)')
+    expect(pagedLaunches).toContain('"cursor":"abc"')
+
+    const claim = await claimTool(executeDeps(stubClient()), { token: TOKEN })
+    const claimText = renderBankrClaim(claim, opts)[0]!.text
+    expect(claimText).toContain('Claimed Bankr fees')
+    expect(claimText).toContain('get_balances')
+    const replayClaimText = renderBankrClaim({ token: TOKEN, account: ACCOUNT, txHash: `unknown:verified-by-fee-state:${TOKEN}` }, opts)[0]!.text
+    expect(replayClaimText).toContain('already claimed on-chain')
+
+    const claimAllText = renderBankrClaimAll({ account: ACCOUNT, txHashes: [`0x${'cc'.repeat(32)}`] }, opts)[0]!.text
+    expect(claimAllText).toContain('Swept all Bankr fees')
+    const emptyClaimAllText = renderBankrClaimAll({ account: ACCOUNT, txHashes: [] }, opts)[0]!.text
+    expect(emptyClaimAllText).toContain('No Bankr fees owed')
+  })
+
+  it('registers all 8 backward-compatible tool names with progressive-disclosure descriptions and custom renderers', () => {
+    const registered = new Map<string, {
+      name: string
+      description: string
+      output: { render: (args: unknown, value: unknown) => Array<{ type: string; text: string }> }
+      presentCall?: (args: unknown) => { title: string; kind: string }
+    }>()
+    const fakeCtx = {
+      effect: (fn: () => () => void) => { fn() },
+      tools: {
+        register: (tool: {
+          name: string
+          description: string
+          output: { render: (args: unknown, value: unknown) => Array<{ type: string; text: string }> }
+          presentCall?: (args: unknown) => { title: string; kind: string }
+        }) => {
+          registered.set(tool.name, tool)
+          return () => { registered.delete(tool.name) }
+        },
+      },
+      reflect: { get: () => undefined },
+      emit: () => undefined,
+    }
+    applyBankr(fakeCtx as never, { chain: 'base', launchpadId: '7', wallet: 'agent' })
+
+    const expectedNames = [
+      'bankr_status',
+      'bankr_plan',
+      'bankr_launch',
+      'bankr_register_pad',
+      'bankr_launch_info',
+      'bankr_launches',
+      'bankr_claim',
+      'bankr_claim_all',
+    ]
+    expect([...registered.keys()]).toEqual(expectedNames)
+    for (const toolName of expectedNames) {
+      const tool = registered.get(toolName)!
+      expect(tool.description, toolName).toContain('Next:')
+      expect(tool.description, toolName).toContain('Returns')
+    }
+    const statusToolDef = registered.get('bankr_status')!
+    expect(statusToolDef.presentCall?.({ launchpadId: '7' })).toMatchObject({ title: 'Bankr status (pad #7)', kind: 'read' })
+    const rendered = statusToolDef.output.render({}, { chain: 'base', chainId: 8453, status: { paused: false, gated: false }, registrationBondWei: '10000000000000000', quotes: {}, defaultQuote: 'WETH' })
+    expect(rendered[0]!.text).toContain('0.01 ETH')
+    const claimToolDef = registered.get('bankr_claim')!
+    expect(claimToolDef.presentCall?.({ token: TOKEN, side: 'quote' })).toMatchObject({ title: `Claim quote fees ${TOKEN}`, kind: 'execute' })
   })
 })

@@ -116,6 +116,32 @@ describe('classifySynapseError: blame correctly before anyone retries', () => {
     expect(err.code).toBe('SYNAPSE_PROVIDER_STORE')
     expect(toSynapseError(err)).toBe(err)
   })
+
+  it('classifies configuration, missing-file, invalid-request, and extended payment errors as permanent', () => {
+    expect(classifySynapseError(new Error('dsh-storage-synapse: ctx.wallet lacks signDigest'))).toEqual({
+      code: 'SYNAPSE_NOT_CONFIGURED',
+      permanent: true,
+    })
+    const enoent = Object.assign(new Error('ENOENT: no such file or directory'), { code: 'ENOENT' })
+    expect(classifySynapseError(enoent)).toEqual({
+      code: 'SYNAPSE_NOT_FOUND',
+      permanent: true,
+    })
+    expect(classifySynapseError(new Error('specify either targetDepositUsdfc or targetRunwayDays, not both'))).toEqual({
+      code: 'SYNAPSE_INVALID_REQUEST',
+      permanent: true,
+    })
+    for (const msg of [
+      'Insufficient FIL for gas fees',
+      'Filecoin Pay not ready (autoFund is disabled)',
+      'required Filecoin Pay deposit (5 USDFC) exceeds configured cap (1 USDFC)',
+    ]) {
+      expect(classifySynapseError(new Error(msg)), msg).toEqual({
+        code: 'SYNAPSE_PAYMENT',
+        permanent: true,
+      })
+    }
+  })
 })
 
 describe('PinStore: durable handles, session scoping, restart recovery', () => {
@@ -413,5 +439,49 @@ describe('executor: synapse_pin pending flow + list/status rediscovery', () => {
     const { execute } = await harness()
     const result = await execute('synapse_pin', { cid: 'bafy', waitMs: -5 })
     expect(result.isError).toBe(true)
+  })
+
+  it('rejects empty strings, missing files, and directories with actionable recovery messages', async () => {
+    const { execute } = await harness()
+    const blankCid = await execute('synapse_pin', { cid: '   ' })
+    expect(blankCid.isError).toBe(true)
+    expect((blankCid.content as Array<{ text: string }>)[0]!.text).toContain('non-empty')
+
+    const missingFile = await execute('synapse_pin', { path: join(await tmpDir(), 'missing.bin') })
+    expect(missingFile.isError).toBe(true)
+    expect((missingFile.content as Array<{ text: string }>)[0]!.text).toContain('local file not found')
+
+    const dirPath = await tmpDir()
+    const isDir = await execute('synapse_pin', { path: dirPath })
+    expect(isDir.isError).toBe(true)
+    expect((isDir.content as Array<{ text: string }>)[0]!.text).toContain('directory, not a file')
+
+    const blankStatusId = await execute('synapse_pin_status', { id: '  ' })
+    expect(blankStatusId.isError).toBe(true)
+    expect((blankStatusId.content as Array<{ text: string }>)[0]!.text).toContain('synapse_list_pins')
+  })
+
+  it('renders payment-specific recovery pointers on failed pins and wake notices', async () => {
+    const { ctx, execute } = await harness()
+    const rt = ctx.synapse
+    const failedPay = record({
+      id: 'pin_payfail00001',
+      state: 'failed',
+      code: 'SYNAPSE_PAYMENT',
+      error: 'insufficient USDFC in wallet',
+    })
+    await rt.pinStore.put(failedPay)
+    const res = await execute('synapse_pin_status', { id: 'pin_payfail00001' })
+    expect(res.isError).toBe(false)
+    const text = (res.content as Array<{ text: string }>)[0]!.text
+    expect(text).toContain('[SYNAPSE_PAYMENT]')
+    expect(text).toContain('synapse_payment_status')
+    expect(text).toContain('synapse_fund')
+
+    const { pinWakeText } = await import('../src/pending.ts')
+    const wakeText = pinWakeText(failedPay)
+    expect(wakeText).toContain('[SYNAPSE_PAYMENT]')
+    expect(wakeText).toContain('synapse_payment_status')
+    expect(wakeText).toContain('synapse_fund')
   })
 })

@@ -293,7 +293,11 @@ export function pinWakeText(record: StoredPin): string {
     return `Your background Synapse pin "${record.title}" (id ${record.id}) is now verified live${record.pieceCid ? ` (piece ${record.pieceCid})` : ''}${record.cid ? `, cid ${record.cid}` : ''}. Poll synapse_pin_status with id "${record.id}" for details.`
   }
   const why = record.error ?? 'pin failed'
-  return `Your background Synapse pin "${record.title}" (id ${record.id}) failed: ${why}. Poll synapse_pin_status with id "${record.id}" for details, or re-submit.`
+  const codeTag = record.code !== undefined ? ` [${record.code}]` : ''
+  const next = record.code === 'SYNAPSE_PAYMENT'
+    ? 'Check synapse_payment_status and top up with synapse_fund before calling synapse_pin again.'
+    : `Poll synapse_pin_status with id "${record.id}" for details, or re-submit with synapse_pin.`
+  return `Your background Synapse pin "${record.title}" (id ${record.id}) failed${codeTag}: ${why}. ${next}`
 }
 
 /**

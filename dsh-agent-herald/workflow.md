@@ -71,8 +71,13 @@ match what §2 decided. Evidence: sealed path, metadata JSON.
 ## 4. Upload — pin the release bytes
 
 `synapse_pin` by path (sealed bytes when gated, plaintext when
-free; by CID only for re-pins), then
-`synapse_pin_status` until the pin is confirmed. Storage is paid
+free; by CID only for re-pins). The pin is tracked durably under
+a `pin_…` id and waits inline up to `waitMs`: if it returns
+`pending_verification`, do not poll `synapse_pin_status` in a loop —
+the host wakes this session once the pin verifies live (call
+`synapse_pin_status` only for an on-demand check, or
+`synapse_list_pins` to rediscover pending pins if the id was
+lost to compaction). Storage is paid
 in USDFC deposited in Filecoin Pay (separate from wallet USDFC
 and native FIL gas): `synapse_pin` preflights readiness and
 auto-funds Warm Storage from wallet USDFC when short; inspect

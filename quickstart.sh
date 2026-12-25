@@ -8,6 +8,30 @@ set -euo pipefail
 #   bash quickstart.sh --free                 # opt in to Our Free Model (@ebony-vinyl/dsh-our-free-model, zero API key)
 #   ENABLE_OFM=1 bash quickstart.sh           # env equivalent of --free
 
+print_help() {
+  cat <<'EOF'
+quickstart.sh — Build, test, and start the local xmtp-prod agent with Convos QR onboarding
+
+Usage:
+  MUSE_SPARK_API_KEY=<key> bash quickstart.sh
+  bash quickstart.sh --free
+  ENABLE_OFM=1 bash quickstart.sh
+
+Options:
+  --free, --ofm   Opt in to Our Free Model (@ebony-vinyl/dsh-our-free-model) for zero-key onboarding
+  -h, --help      Show this help message and exit
+
+Environment variables:
+  MUSE_SPARK_API_KEY   API key for Muse Spark (or persisted in ~/.dsh/.credentials.yaml)
+  ENABLE_OFM=1         Env equivalent of --free (opt in to Our Free Model)
+  DEBUG=1              Mirror live sessions and logs into ./debug/ without prompting
+  OWS_VAULT_DIR        OWS vault directory (default: ~/.ows)
+  OWS_NODE_BIN         Node.js binary path (default: NVM Node 22 or `node` on PATH)
+  CONVOS_HOME_TMP      Convos CLI working home (default: /tmp/convos-tester)
+  DSH_CLI_BIN          Path to dsh CLI entry point (default: /root/deepseek-harness/apps/cli/lib/bin.js)
+EOF
+}
+
 USE_OFM=0
 case "$(printf '%s' "${ENABLE_OFM:-}" | tr '[:upper:]' '[:lower:]')" in
   1|true|yes|on) USE_OFM=1 ;;
@@ -16,9 +40,12 @@ for arg in "$@"; do
   case "$arg" in
     --free|--ofm) USE_OFM=1 ;;
     -h|--help)
-      echo "Usage: [MUSE_SPARK_API_KEY=<key>] bash quickstart.sh [--free]"
-      echo "  --free, --ofm   Opt in to Our Free Model (@ebony-vinyl/dsh-our-free-model) for zero-key onboarding"
+      print_help
       exit 0
+      ;;
+    *)
+      echo "quickstart.sh: unknown option '$arg'. Fix: run 'bash quickstart.sh --help' for usage." >&2
+      exit 2
       ;;
   esac
 done
@@ -39,7 +66,7 @@ fi
 unset _CRED_KEY 2>/dev/null || true
 
 if [ "$USE_OFM" != "1" ] && [ -z "${MUSE_SPARK_API_KEY:-}" ]; then
-  echo "MUSE_SPARK_API_KEY is required (or pass --free / ENABLE_OFM=1 to opt in to Our Free Model)." >&2
+  echo "quickstart.sh: MUSE_SPARK_API_KEY is required (or pass --free / ENABLE_OFM=1 to opt in to Our Free Model)." >&2
   echo "  With Muse Spark: MUSE_SPARK_API_KEY=<your-key> bash quickstart.sh" >&2
   echo "  Zero-key opt-in: bash quickstart.sh --free" >&2
   exit 1
@@ -51,8 +78,16 @@ LOG=/tmp/dsh-xmtp-prod.log
 CONVOS_HOME_TMP=${CONVOS_HOME_TMP:-/tmp/convos-tester}
 OWS_VAULT_DIR="${OWS_VAULT_DIR:-$HOME/.ows}"
 OWS_WALLET_NAME="xmtp-agent"
-OWS_NODE_BIN="/root/.nvm/versions/node/v22.23.2/bin/node"
-OWS_PROFILE_NODE_PATH="/root/.dsh/profiles/xmtp-prod/node_modules"
+OWS_NODE_BIN="${OWS_NODE_BIN:-/root/.nvm/versions/node/v22.23.2/bin/node}"
+if [ ! -x "$OWS_NODE_BIN" ] && command -v node >/dev/null 2>&1; then
+  OWS_NODE_BIN="$(command -v node)"
+fi
+if [ ! -x "$OWS_NODE_BIN" ]; then
+  echo "quickstart.sh: Node.js executable not found at '$OWS_NODE_BIN' or on PATH." >&2
+  echo "  Fix: install Node.js 22+ or set OWS_NODE_BIN=/path/to/node before re-running." >&2
+  exit 1
+fi
+OWS_PROFILE_NODE_PATH="${OWS_PROFILE_NODE_PATH:-/root/.dsh/profiles/xmtp-prod/node_modules}"
 
 # --- OWS wallet setup / reuse with Y/N permission ---
 echo "== OWS vault check ($OWS_VAULT_DIR) =="
@@ -194,7 +229,8 @@ if [ "$USE_OFM" = "1" ]; then
   elif command -v dsh >/dev/null 2>&1; then
     dsh plugin --profile "$PROFILE" add "$OFM_SPEC"
   else
-    echo "Cannot locate dsh CLI to install $OFM_SPEC into profile $PROFILE" >&2
+    echo "quickstart.sh: cannot locate dsh CLI ($DSH_CLI_BIN or 'dsh' on PATH) to install $OFM_SPEC into profile $PROFILE." >&2
+    echo "  Fix: install @deepseek-ai/dsh globally or set DSH_CLI_BIN=/path/to/bin.js." >&2
     exit 1
   fi
   # Pre-seed managed distribution + disclaimerAck=3 so headless runs stay non-interactive and never self-mutate.
@@ -228,14 +264,16 @@ PYEOF
 fi
 
 echo "== Starting $PROFILE (inbox 0ddc475555c17970da3bb476f4dfe2ab7f76c9829df42341538b1feb017f90aa / 0xa85dD3FbD8C2c831Ef156036F14638CcFf03b44e) =="
+DSH_CLI_BIN="${DSH_CLI_BIN:-/root/deepseek-harness/apps/cli/lib/bin.js}"
 pkill -f "xmtp-prod" 2>/dev/null || true
 sleep 2
 rm -f "$LOG"
-setsid -f /bin/bash -c "exec env MUSE_SPARK_API_KEY=$MUSE_SPARK_API_KEY /root/.nvm/versions/node/v22.23.2/bin/node /root/deepseek-harness/apps/cli/lib/bin.js --profile $PROFILE >>$LOG 2>&1"
+setsid -f /bin/bash -c "exec env MUSE_SPARK_API_KEY=\"$MUSE_SPARK_API_KEY\" \"$OWS_NODE_BIN\" \"$DSH_CLI_BIN\" --profile $PROFILE >>$LOG 2>&1"
 sleep 8
 if ! ps -o pid,args | grep -q "xmtp-prod"; then
-  echo "Failed to start, log:"
-  cat "$LOG" | tail -n 30
+  echo "quickstart.sh: agent profile '$PROFILE' failed to start. Last 30 lines of $LOG:" >&2
+  tail -n 30 "$LOG" 2>/dev/null >&2 || true
+  echo "  Fix: verify MUSE_SPARK_API_KEY (or --free), DSH_CLI_BIN ($DSH_CLI_BIN), and OWS wallet '$OWS_WALLET_NAME'." >&2
   exit 1
 fi
 echo "Agent PID $(ps -o pid,args | grep xmtp-prod | grep -v grep | awk '{print $1}') live"
@@ -258,6 +296,11 @@ fi
 
 echo ""
 echo "== Convos QR (production) =="
+if ! command -v convos >/dev/null 2>&1; then
+  echo "quickstart.sh: 'convos' CLI not found on PATH — skipping live QR creation." >&2
+  echo "  Fix: install @xmtp/convos-cli (npm i -g @xmtp/convos-cli), or display the static QR with ./show-convos-qr.sh" >&2
+  exit 0
+fi
 # auto-approve Convos invite scans (DM join requests) — needed so QR "waiting for approval" clears without manual step
 JOIN_LOG=/tmp/convos-join-watcher.log
 pkill -f "process-join-requests.*--watch" 2>/dev/null || true
@@ -265,7 +308,7 @@ setsid -f /bin/bash -c "exec env CONVOS_HOME=$CONVOS_HOME_TMP convos conversatio
 sleep 3
 if ! ps -o pid,args | grep -q "process-join-requests.*--watch"; then
   echo "Join watcher failed, log:"
-  cat "$JOIN_LOG" | tail -n 20
+  tail -n 20 "$JOIN_LOG" 2>/dev/null || true
 fi
 echo "Join watcher PID $(ps -o pid,args | grep "process-join-requests.*--watch" | grep -v grep | awk '{print $1}') live (log $JOIN_LOG)"
 

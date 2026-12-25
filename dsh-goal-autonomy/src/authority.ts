@@ -125,10 +125,10 @@ export function goalToolExecution(ctx: CtxLike, exec: { agent?: AgentLike }): Go
 /** Sovereign check: reject only subagents (and, when requested, operator-held agents). */
 export function requireRootAgent(execution: GoalToolExecution, hold: OperatorHold = operatorHold, opts: { respectOperatorHold?: boolean } = {}): void {
   if (execution.agent.session.header.origin === 'subagent') {
-    return reject('goal tools are not available to subagents', 'GOAL_TOOL_AUTHORITY_REQUIRED')
+    return reject('goal tools are not available to subagents — return your results to the root agent, which owns goal lifecycle management', 'GOAL_TOOL_AUTHORITY_REQUIRED')
   }
   if (opts.respectOperatorHold && hold.isHeld(execution.agent.id)) {
-    return reject('goal is under an operator /goal pause hold; resume or clear it first', 'GOAL_OPERATOR_PAUSED')
+    return reject('goal is under an operator /goal pause hold; only an operator /goal resume or /goal clear releases it', 'GOAL_OPERATOR_PAUSED')
   }
 }
 export function isSubagent(agent: AgentLike): boolean { return agent.session.header.origin === 'subagent' }

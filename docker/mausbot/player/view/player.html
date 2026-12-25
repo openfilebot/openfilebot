@@ -2,49 +2,170 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Haven Player</title>
 <style>
-  :root { --accent:#e63946; --bg:#0b0b10; --fg:#f1f1f2; }
+  :root {
+    --accent:#e63946;
+    --bg:#0b0b10;
+    --fg:#f1f1f2;
+    --card:rgba(255,255,255,.04);
+    --line:rgba(255,255,255,.14);
+    --muted:rgba(241,241,242,.72);
+  }
+  body.mood-noir { --accent:#d63411; --bg:#08080b; --fg:#f4f4f6; }
+  body.mood-warm { --accent:#e07a5f; --bg:#191412; --fg:#f6efe9; }
+  body.mood-neon { --accent:#00e5ff; --bg:#09091a; --fg:#eef7ff; }
+  body.mood-pastel { --accent:#d977a6; --bg:#1d1924; --fg:#f8f1f6; }
+  body.mood-brutalist { --accent:#ff5500; --bg:#111111; --fg:#f5f5f5; }
+  body.mood-cinema { --accent:#f59e0b; --bg:#0a0b10; --fg:#f3f4f6; }
+  body.mood-natural { --accent:#34d399; --bg:#0f1714; --fg:#edf7f2; }
   * { box-sizing: border-box; }
-  body { margin:0; background:var(--bg); color:var(--fg); font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+  body {
+    margin:0;
+    min-height:100vh;
+    background:var(--bg);
+    color:var(--fg);
+    font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+    line-height:1.45;
+  }
+  body.backdrop-gradient {
+    background:radial-gradient(circle at top right, color-mix(in srgb, var(--accent) 22%, transparent), transparent 55%), var(--bg);
+  }
   body.font-serif { font-family:Georgia,"Times New Roman",serif; }
   body.font-mono { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; }
   body.font-display { font-family:"Arial Black",system-ui,sans-serif; letter-spacing:.02em; }
+  :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
   main { max-width:860px; margin:0 auto; padding:20px 16px 28px; }
-  .backdrop-artwork-blur main { backdrop-filter: blur(2px); }
-  h1 { font-size:22px; margin:0 0 4px; }
-  .tagline { opacity:.75; margin:0 0 14px; }
+  .backdrop-artwork-blur main { backdrop-filter:blur(3px); }
+  .header-row { display:flex; align-items:flex-start; gap:16px; margin-bottom:14px; }
+  .layout-cinema .header-row { flex-direction:column; gap:10px; }
+  .title-block { flex:1; min-width:0; }
+  h1 { font-size:22px; line-height:1.2; margin:0 0 6px; word-break:break-word; }
+  .tagline { color:var(--muted); margin:0 0 8px; font-size:14px; }
+  .meta-row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  .pill {
+    display:inline-flex; align-items:center; gap:6px;
+    font-size:11px; letter-spacing:.06em; text-transform:uppercase;
+    padding:3px 9px; border-radius:999px;
+    border:1px solid var(--line); background:var(--card); color:var(--muted);
+  }
+  .pill.busy { border-color:var(--accent); color:var(--fg); }
+  .pill.ready { border-color:rgba(52,211,153,.5); color:#6ee7b7; }
+  .pill.error { border-color:rgba(248,113,113,.6); color:#fca5a5; }
+  .dot {
+    width:7px; height:7px; border-radius:50%; background:currentColor; display:inline-block;
+  }
+  .pill.busy .dot { animation:pulse 1.2s ease-in-out infinite; }
+  @keyframes pulse { 0%,100% { opacity:.35; } 50% { opacity:1; } }
+  @media (prefers-reduced-motion: reduce) { .pill.busy .dot { animation:none; opacity:1; } }
+  #art {
+    width:132px; max-width:220px; aspect-ratio:1 / 1; object-fit:cover;
+    border-radius:10px; display:none; border:1px solid var(--line); flex:none;
+  }
+  .layout-cinema #art { width:180px; }
+  .media-stage {
+    position:relative; border-radius:12px; overflow:hidden;
+    border:1px solid var(--line); background:#000;
+    min-height:56px;
+  }
+  .media-placeholder {
+    padding:24px 16px; text-align:center; font-size:13px; color:var(--muted);
+  }
+  video, audio { display:block; width:100%; background:#000; border-radius:10px; }
   .bar { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:12px 0; }
-  button { background:var(--accent); color:#fff; border:0; border-radius:8px; padding:8px 14px; cursor:pointer; font:inherit; }
+  button {
+    background:var(--accent); color:#fff; border:1px solid transparent;
+    border-radius:8px; padding:8px 14px; cursor:pointer; font:inherit; font-size:13.5px;
+    transition:opacity .15s ease, border-color .15s ease;
+  }
+  button:hover:not([disabled]) { opacity:.9; }
   button.secondary { background:transparent; color:var(--fg); border:1px solid var(--accent); }
+  button.subtle { background:var(--card); color:var(--fg); border:1px solid var(--line); }
   button[disabled] { opacity:.45; cursor:default; }
-  video, audio { width:100%; background:#000; border-radius:10px; }
-  #notice { min-height:1.2em; opacity:.85; }
-  #shareUrl { width:100%; padding:8px; border-radius:8px; border:1px solid #444; background:transparent; color:var(--fg); }
-  #art { max-width:220px; border-radius:10px; display:none; margin-bottom:12px; }
-  .chapters { list-style:none; padding:0; } .chapters button { margin:2px 0; }
-  .layout-episode-list .chapters { display:block; }
+  #sourceLabel { font-size:13px; color:var(--muted); }
+  #notice { min-height:1.3em; margin:8px 0; font-size:13.5px; color:var(--muted); }
+  .error-box {
+    display:none; margin:10px 0; padding:10px 12px; border-radius:8px;
+    border:1px solid rgba(248,113,113,.55); background:rgba(248,113,113,.1);
+    color:#fecaca; font-size:13px; gap:10px; align-items:center; justify-content:space-between; flex-wrap:wrap;
+  }
+  .error-box.visible { display:flex; }
+  .share-panel {
+    margin-top:14px; padding:12px; border-radius:10px;
+    border:1px solid var(--line); background:var(--card);
+  }
+  .share-row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  #shareUrl {
+    flex:1 1 240px; min-width:0; padding:8px 10px; border-radius:8px;
+    border:1px solid var(--line); background:rgba(0,0,0,.25); color:var(--fg);
+    font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:12.5px;
+  }
+  #copied { font-size:12.5px; color:#6ee7b7; min-height:1em; }
+  .kbd-hint { font-size:11.5px; color:var(--muted); margin:10px 0 0; opacity:.8; }
+  .kbd-hint kbd {
+    font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:11px;
+    padding:1px 5px; border-radius:4px; border:1px solid var(--line); background:var(--card);
+  }
+  .chapters-section { margin-top:16px; display:none; }
+  .chapters-section.visible { display:block; }
+  .chapters-heading { font-size:12px; text-transform:uppercase; letter-spacing:.08em; color:var(--muted); margin:0 0 8px; }
+  .chapters { list-style:none; padding:0; margin:0; display:flex; flex-direction:column; gap:6px; }
+  .chapters button {
+    width:100%; text-align:left; display:flex; justify-content:space-between; gap:12px;
+    padding:7px 11px; background:var(--card); border:1px solid var(--line); color:var(--fg);
+  }
+  .chapters button[aria-current="true"] {
+    border-color:var(--accent);
+    background:color-mix(in srgb, var(--accent) 18%, transparent);
+  }
+  .chapters .ch-time { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; opacity:.78; font-size:12px; }
+  .layout-episode-list .chapters { display:flex; }
+  @media (max-width: 560px) {
+    .header-row { flex-direction:column; }
+    #art { width:100%; max-width:180px; }
+  }
 </style>
 </head>
-<body>
+<body class="font-sans layout-cinema backdrop-gradient">
 <main>
-  <img id="art" alt="Cover art">
-  <h1 id="title">Haven Player</h1>
-  <p class="tagline" id="tagline"></p>
-  <div id="media"></div>
+  <div class="header-row">
+    <img id="art" alt="Cover art">
+    <div class="title-block">
+      <h1 id="title">Haven Player</h1>
+      <p class="tagline" id="tagline"></p>
+      <div class="meta-row">
+        <span class="pill busy" id="stateBadge" role="status" aria-live="polite"><span class="dot"></span><span id="stateText">Initializing</span></span>
+        <span class="pill" id="mediaMeta" style="display:none"></span>
+      </div>
+    </div>
+  </div>
+  <div class="media-stage" id="media" aria-label="Media player">
+    <div class="media-placeholder" id="mediaPlaceholder">Waiting for release metadata…</div>
+  </div>
   <div class="bar" role="group" aria-label="Playback source">
-    <button id="btnLocal" type="button">Local</button>
-    <button id="btnRemote" type="button" class="secondary">Remote</button>
-    <span id="sourceLabel"></span>
+    <button id="btnLocal" type="button" aria-pressed="false" disabled>Local</button>
+    <button id="btnRemote" type="button" class="secondary" aria-pressed="false" disabled>Remote</button>
+    <span id="sourceLabel" aria-live="polite">Preparing playback…</span>
   </div>
-  <p id="notice" role="status"></p>
-  <div class="bar">
-    <button id="btnShare" type="button">Share</button>
-    <span id="copied"></span>
+  <p id="notice" role="status" aria-live="polite">Connecting to host…</p>
+  <div class="error-box" id="errorBox" role="alert">
+    <span id="errorText"></span>
+    <button id="btnRetry" type="button" class="subtle">Retry remote</button>
   </div>
-  <input id="shareUrl" readonly aria-label="Share link">
-  <div class="bar"><button id="btnOpen" type="button" class="secondary">Open share link</button></div>
-  <ul class="chapters" id="chapters"></ul>
+  <section class="share-panel" aria-label="Share release">
+    <div class="share-row">
+      <input id="shareUrl" readonly aria-label="Share link" placeholder="Share link will appear once loaded">
+      <button id="btnShare" type="button" disabled>Share</button>
+      <button id="btnOpen" type="button" class="secondary" disabled>Open share link</button>
+    </div>
+    <div class="bar" style="margin:6px 0 0"><span id="copied" role="status" aria-live="polite"></span></div>
+  </section>
+  <p class="kbd-hint" aria-label="Keyboard shortcuts">Shortcuts: <kbd>Space</kbd>/<kbd>K</kbd> play/pause · <kbd>←</kbd>/<kbd>→</kbd> seek 5s · <kbd>M</kbd> mute · <kbd>[</kbd>/<kbd>]</kbd> chapter</p>
+  <section class="chapters-section" id="chaptersSection" aria-label="Chapters">
+    <h2 class="chapters-heading">Chapters</h2>
+    <ul class="chapters" id="chapters"></ul>
+  </section>
 </main>
 <script>
 /*__STREAM_BUNDLE__*/
@@ -54,6 +175,9 @@
   "use strict";
   var seq = 0, waiting = {};
   var toolInput = null, release = null, mode = null, mediaEl = null;
+  var chapterButtons = [];
+  var copiedTimer = null;
+
   function ask(method, params) {
     return new Promise(function (resolve, reject) {
       var id = ++seq; waiting[id] = { resolve: resolve, reject: reject };
@@ -62,6 +186,32 @@
   }
   function el(id) { return document.getElementById(id); }
   function notice(text) { el("notice").textContent = text || ""; }
+  function setState(kind, label) {
+    var badge = el("stateBadge");
+    badge.className = "pill " + (kind || "");
+    el("stateText").textContent = label || "";
+  }
+  function showError(text, canRetry) {
+    var box = el("errorBox");
+    if (!text) {
+      box.classList.remove("visible");
+      el("errorText").textContent = "";
+      return;
+    }
+    el("errorText").textContent = text;
+    el("btnRetry").style.display = canRetry ? "inline-block" : "none";
+    box.classList.add("visible");
+    setState("error", "Error");
+  }
+  function fmtSec(seconds) {
+    var s = Math.max(0, Math.floor(Number(seconds) || 0));
+    var h = Math.floor(s / 3600);
+    var m = Math.floor((s % 3600) / 60);
+    var rem = s % 60;
+    if (h > 0) return h + ":" + String(m).padStart(2, "0") + ":" + String(rem).padStart(2, "0");
+    return m + ":" + String(rem).padStart(2, "0");
+  }
+
   addEventListener("message", function (e) {
     if (e.source !== parent) return;
     var m = e.data; if (!m || m.jsonrpc !== "2.0") return;
@@ -71,17 +221,65 @@
       return;
     }
     if (m.method === "ui/notifications/tool-input") { toolInput = m.params && m.params.arguments; boot(); }
-    if (m.method === "ui/resource-teardown" && m.id !== undefined) parent.postMessage({ jsonrpc: "2.0", id: m.id, result: {} }, "*");
+    if (m.method === "ui/resource-teardown" && m.id !== undefined) {
+      stopStream();
+      parent.postMessage({ jsonrpc: "2.0", id: m.id, result: {} }, "*");
+    }
   });
 
   function applyTheme(theme) {
     if (!theme) return;
     var root = document.documentElement.style;
+    var classes = [
+      "font-" + (theme.font || "sans"),
+      "layout-" + (theme.layout || "cinema"),
+      "backdrop-" + (theme.backdrop || "gradient")
+    ];
+    if (theme.mood) classes.push("mood-" + theme.mood);
+    document.body.className = classes.join(" ");
     if (theme.accent) root.setProperty("--accent", theme.accent);
     if (theme.bg) root.setProperty("--bg", theme.bg);
     if (theme.fg) root.setProperty("--fg", theme.fg);
-    document.body.className = "font-" + (theme.font || "sans") + " layout-" + (theme.layout || "cinema") + " backdrop-" + (theme.backdrop || "gradient");
     if (theme.tagline) el("tagline").textContent = theme.tagline;
+  }
+
+  function updateMediaMeta(durSec) {
+    var meta = el("mediaMeta");
+    var parts = [];
+    if (release && release.mime) parts.push(release.mime.indexOf("audio/") === 0 ? "Audio" : "Video");
+    var d = durSec !== undefined ? durSec : (release && release.durationS);
+    if (typeof d === "number" && isFinite(d) && d > 0) parts.push(fmtSec(d));
+    if (release && release.rootCid && window.HavenStream && window.HavenStream.isFblRootCandidate(release.rootCid)) {
+      parts.push("Multi-piece FBL");
+    }
+    if (parts.length > 0) {
+      meta.textContent = parts.join(" · ");
+      meta.style.display = "inline-flex";
+    }
+  }
+
+  function updateActiveChapter() {
+    if (!mediaEl || !chapterButtons.length) return;
+    var t = mediaEl.currentTime || 0;
+    var activeIdx = -1;
+    for (var i = 0; i < chapterButtons.length; i++) {
+      if (t >= chapterButtons[i].startS) activeIdx = i;
+    }
+    for (var j = 0; j < chapterButtons.length; j++) {
+      chapterButtons[j].btn.setAttribute("aria-current", j === activeIdx ? "true" : "false");
+    }
+  }
+
+  function jumpChapter(delta) {
+    if (!mediaEl || !chapterButtons.length) return;
+    var t = mediaEl.currentTime || 0;
+    var idx = 0;
+    for (var i = 0; i < chapterButtons.length; i++) {
+      if (t >= chapterButtons[i].startS) idx = i;
+    }
+    var target = Math.max(0, Math.min(chapterButtons.length - 1, idx + delta));
+    mediaEl.currentTime = chapterButtons[target].startS;
+    updateActiveChapter();
   }
 
   function makeMedia() {
@@ -89,26 +287,90 @@
     mediaEl = document.createElement(kind);
     mediaEl.controls = true;
     mediaEl.preload = "metadata";
+    mediaEl.setAttribute("aria-label", release.title || "Haven media playback");
     if (release.artUrl && kind === "video") mediaEl.poster = release.artUrl;
+    mediaEl.addEventListener("loadstart", function () {
+      setState("busy", mode === "remote" ? "Decrypting stream" : "Loading media");
+    });
+    mediaEl.addEventListener("waiting", function () {
+      setState("busy", "Buffering…");
+      notice("Buffering playback…");
+    });
+    mediaEl.addEventListener("stalled", function () {
+      setState("busy", "Waiting for data…");
+    });
+    mediaEl.addEventListener("loadedmetadata", function () {
+      if (isFinite(mediaEl.duration) && mediaEl.duration > 0) updateMediaMeta(mediaEl.duration);
+    });
+    mediaEl.addEventListener("canplay", function () {
+      showError("", false);
+      setState("ready", mode === "local" ? "Local ready" : "Remote ready");
+      if (el("notice").textContent === "Buffering playback…") notice("");
+    });
+    mediaEl.addEventListener("playing", function () {
+      showError("", false);
+      setState("ready", mode === "local" ? "Playing local" : "Playing remote");
+      notice("");
+    });
+    mediaEl.addEventListener("pause", function () {
+      if (!mediaEl.ended) setState("ready", "Paused");
+    });
+    mediaEl.addEventListener("ended", function () {
+      setState("ready", "Finished");
+    });
+    mediaEl.addEventListener("timeupdate", updateActiveChapter);
     mediaEl.addEventListener("error", function () {
-      if (mode === "local") useRemote("Local copy unavailable — switched to Remote.");
+      if (mode === "local") {
+        useRemote("Local copy unavailable — switched to Remote.");
+      } else {
+        showError("Browser could not decode media stream (" + (release.mime || "unknown MIME") + "). Retry remote or open the Haven share link.", true);
+      }
     });
-    el("media").appendChild(mediaEl);
-    if (release.artUrl) { var art = el("art"); art.src = release.artUrl; art.style.display = "block"; }
+    var stage = el("media");
+    stage.replaceChildren(mediaEl);
+    if (release.artUrl) {
+      var art = el("art");
+      art.src = release.artUrl;
+      art.alt = (release.title || "Release") + " cover art";
+      art.style.display = "block";
+    }
     var list = el("chapters");
-    (release.chapters || []).forEach(function (ch) {
-      var li = document.createElement("li");
-      var b = document.createElement("button");
-      b.type = "button"; b.className = "secondary"; b.textContent = ch.title + " (" + Math.floor(ch.startS / 60) + ":" + String(Math.floor(ch.startS % 60)).padStart(2, "0") + ")";
-      b.onclick = function () { if (mediaEl) mediaEl.currentTime = ch.startS; };
-      li.appendChild(b); list.appendChild(li);
-    });
+    list.replaceChildren();
+    chapterButtons = [];
+    var chapters = release.chapters || [];
+    if (chapters.length > 0) {
+      el("chaptersSection").classList.add("visible");
+      chapters.forEach(function (ch) {
+        var li = document.createElement("li");
+        var b = document.createElement("button");
+        b.type = "button";
+        b.setAttribute("aria-current", "false");
+        var titleSpan = document.createElement("span");
+        titleSpan.textContent = ch.title;
+        var timeSpan = document.createElement("span");
+        timeSpan.className = "ch-time";
+        timeSpan.textContent = fmtSec(ch.startS);
+        b.append(titleSpan, timeSpan);
+        b.onclick = function () {
+          if (mediaEl) {
+            mediaEl.currentTime = ch.startS;
+            updateActiveChapter();
+            mediaEl.play().catch(function () {});
+          }
+        };
+        chapterButtons.push({ startS: ch.startS, btn: b });
+        li.appendChild(b);
+        list.appendChild(li);
+      });
+    }
   }
 
   function setMode(next, label) {
     mode = next;
     el("btnLocal").className = next === "local" ? "" : "secondary";
     el("btnRemote").className = next === "remote" ? "" : "secondary";
+    el("btnLocal").setAttribute("aria-pressed", next === "local" ? "true" : "false");
+    el("btnRemote").setAttribute("aria-pressed", next === "remote" ? "true" : "false");
     el("sourceLabel").textContent = label || (next === "local" ? "Playing the local file" : "Playing from the network");
   }
 
@@ -116,9 +378,12 @@
   function stopStream() { if (streamPlayback) { streamPlayback.stop(); streamPlayback = null; } }
 
   function playLocal() {
+    showError("", false);
     stopStream();
+    setMode("local", "Playing the local file");
+    setState("busy", "Loading local");
+    notice("");
     mediaEl.src = release.localUrl;
-    setMode("local");
   }
 
   var HS = window.HavenStream;
@@ -140,6 +405,7 @@
     var piece = await HS.httpPieceSource(baseUrl);
     var sealedSource;
     if (release.rootCid && HS.isFblRootCandidate(release.rootCid)) {
+      setState("busy", "Reading FBL manifest");
       var stored = await HS.fblStoredSource({
         rootCid: release.rootCid,
         manifestBytes: await readAll(piece),
@@ -148,13 +414,17 @@
           if (!leafRes.ok) throw new Error("leaf piece fetch failed: HTTP " + leafRes.status);
           return new Uint8Array(await leafRes.arrayBuffer());
         },
-        onProgress: function (done, total) { setMode("remote", "Fetching the sealed pieces… " + done + "/" + total); },
+        onProgress: function (done, total) {
+          setMode("remote", "Fetching the sealed pieces… " + done + "/" + total);
+          setState("busy", "Pieces " + done + "/" + total);
+        },
       });
       if (!stored) throw new Error("manifest carries no FBL leaf index");
       sealedSource = stored;
     } else {
       sealedSource = await HS.singleBlockCarSource(piece);
     }
+    setState("busy", "Unlocking & decrypting");
     return HS.openSealed(sealedSource, { kek: b64ToBytes(release.kekB64), kid: b64ToBytes(release.kidB64) });
   }
 
@@ -162,11 +432,17 @@
   // in this page via the shared haven-aol/stream-player, and plaintext
   // feeds a MediaSource SourceBuffer. No plaintext is ever served.
   async function playRemote(label) {
+    showError("", false);
     setMode("remote", "Fetching the sealed piece…");
+    setState("busy", "Fetching remote");
+    notice("Fetching and decrypting sealed release in browser memory…");
     try {
       var playback = null, lastError = null;
       for (var i = 0; i < release.remoteUrls.length && !playback; i++) {
         try {
+          if (release.remoteUrls.length > 1) {
+            setMode("remote", "Fetching sealed piece (mirror " + (i + 1) + "/" + release.remoteUrls.length + ")…");
+          }
           var sealedObj = await openRemoteSealed(release.remoteUrls[i]);
           var keepTime = mediaEl.currentTime || 0, wasPlaying = !mediaEl.paused;
           var holder = { playback: null };
@@ -174,7 +450,7 @@
             mediaEl.src = url;
             if (holder.playback) holder.playback.bindMedia(mediaEl);
             if (keepTime) mediaEl.currentTime = keepTime;
-            if (wasPlaying) mediaEl.play();
+            if (wasPlaying) mediaEl.play().catch(function () {});
           };
           stopStream();
           playback = HS.createStreamingPlayback(sealedObj, {
@@ -183,7 +459,11 @@
             // set, and playback.url below attaches instead. Blob path
             // (no MSE): onUrl fires later, once the file is decrypted.
             onUrl: function (url) { if (holder.playback) attach(url); },
-            onError: function (err) { notice("Remote playback failed: " + err.message); },
+            onError: function (err) {
+              var msg = "Remote playback failed: " + (err && err.message ? err.message : String(err));
+              notice(msg);
+              showError(msg + " — check gateway availability or click Retry remote.", true);
+            },
           });
           holder.playback = playback;
           streamPlayback = playback;
@@ -192,9 +472,12 @@
       }
       if (!playback) throw lastError || new Error("no remote URL could be fetched and decrypted");
       setMode("remote", label || "Playing from the network");
+      setState("ready", "Remote ready");
       notice("");
     } catch (err) {
-      notice("Remote playback failed: " + err.message);
+      var msg = "Remote playback failed: " + (err && err.message ? err.message : String(err));
+      notice(msg);
+      showError(msg + " — verify the remote gateway URL or try again.", true);
     }
   }
 
@@ -204,45 +487,97 @@
     playRemote(label);
   }
 
+  el("btnRetry").onclick = function () {
+    if (release) playRemote();
+  };
+  el("shareUrl").addEventListener("click", function () {
+    el("shareUrl").select();
+  });
+
+  document.addEventListener("keydown", function (e) {
+    if (!mediaEl) return;
+    var tag = (e.target && e.target.tagName || "").toLowerCase();
+    if (tag === "input" || tag === "textarea") return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key === " " && tag === "button") return;
+    if (e.key === " " || e.key === "k" || e.key === "K") {
+      e.preventDefault();
+      if (mediaEl.paused) mediaEl.play().catch(function () {}); else mediaEl.pause();
+    } else if (e.key === "ArrowLeft" || e.key === "j" || e.key === "J") {
+      e.preventDefault();
+      mediaEl.currentTime = Math.max(0, (mediaEl.currentTime || 0) - 5);
+    } else if (e.key === "ArrowRight" || e.key === "l" || e.key === "L") {
+      e.preventDefault();
+      var dur = isFinite(mediaEl.duration) ? mediaEl.duration : (mediaEl.currentTime || 0) + 5;
+      mediaEl.currentTime = Math.min(dur, (mediaEl.currentTime || 0) + 5);
+    } else if (e.key === "m" || e.key === "M") {
+      e.preventDefault();
+      mediaEl.muted = !mediaEl.muted;
+    } else if (e.key === "[") {
+      e.preventDefault();
+      jumpChapter(-1);
+    } else if (e.key === "]") {
+      e.preventDefault();
+      jumpChapter(1);
+    }
+  });
+
   async function boot() {
     if (!toolInput || release) return;
+    setState("busy", "Unlocking release");
+    notice("Unlocking release key reference…");
     try {
       var result = await ask("tools/call", { name: "player_release", arguments: { entityKey: toolInput.entityKey } });
       release = result && result.structuredContent;
-      if (!release) throw new Error("player_release returned no release");
+      if (!release) throw new Error("player_release returned no release (verify player_register_release was called)");
       el("title").textContent = release.title || "Haven Player";
       applyTheme(release.theme);
+      updateMediaMeta();
       el("shareUrl").value = release.shareUrl;
+      el("btnLocal").disabled = false;
+      el("btnRemote").disabled = false;
+      el("btnShare").disabled = false;
+      el("btnOpen").disabled = false;
       makeMedia();
       el("btnLocal").onclick = function () {
         var t = mediaEl.currentTime || 0, p = !mediaEl.paused;
-        playLocal(); mediaEl.currentTime = t; if (p) mediaEl.play();
+        playLocal(); mediaEl.currentTime = t; if (p) mediaEl.play().catch(function () {});
       };
       el("btnRemote").onclick = function () { playRemote(); };
       el("btnShare").onclick = async function () {
+        clearTimeout(copiedTimer);
         try {
           await navigator.clipboard.writeText(release.shareUrl);
-          el("copied").textContent = "Copied";
+          el("copied").textContent = "Copied share link";
+          copiedTimer = setTimeout(function () { el("copied").textContent = ""; }, 2200);
         } catch (err) {
           el("shareUrl").select();
-          el("copied").textContent = "Copy the link from the field below";
+          el("copied").textContent = "Copy the link from the field above";
         }
       };
       el("btnOpen").onclick = function () { ask("ui/open-link", { url: release.shareUrl }); };
 
       // The one boot probe: Local when the file answers, Remote when it does not.
+      setState("busy", "Checking local copy");
+      notice("Checking local playback availability…");
       try {
         var head = await fetch(release.localUrl, { method: "HEAD" });
         if (head.ok) { playLocal(); return; }
       } catch (err) { /* loopback unreachable (phone) or file gone */ }
       useRemote("Local copy unavailable — playing Remote.");
     } catch (err) {
-      notice("Could not load this release: " + err.message);
+      var msg = "Could not load this release: " + (err && err.message ? err.message : String(err));
+      notice(msg);
+      showError(msg, false);
     }
   }
 
   ask("ui/initialize", { protocolVersion: "2026-01-26", appInfo: { name: "haven-player", version: "1" }, appCapabilities: {} })
-    .then(function () { parent.postMessage({ jsonrpc: "2.0", method: "ui/notifications/initialized" }, "*"); if (toolInput) boot(); });
+    .then(function () {
+      notice("Waiting for release details…");
+      parent.postMessage({ jsonrpc: "2.0", method: "ui/notifications/initialized" }, "*");
+      if (toolInput) boot();
+    });
 })();
 </script>
 </body>

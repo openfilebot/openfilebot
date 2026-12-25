@@ -114,7 +114,8 @@ export function requireWalletName(config: { wallet?: string }): string {
   if (config.wallet === undefined || config.wallet.trim() === '') {
     throw new Error(
       "dsh-bankr-launch: execute tools need a 'wallet' in plugin config "
-      + "(the dsh-wallet name that signs launches/claims); reads work without it",
+      + '(set wallet: "<name>" under bankr-launch in cordis.patch.yml matching a configured dsh-wallet entry); '
+      + 'read tools (bankr_status, bankr_plan, bankr_launch_info, bankr_launches) work without it',
     )
   }
   return config.wallet

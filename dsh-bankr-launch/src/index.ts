@@ -56,6 +56,14 @@ import {
   planTool,
   registerPadKeyFor,
   registerPadTool,
+  renderBankrClaim,
+  renderBankrClaimAll,
+  renderBankrLaunch,
+  renderBankrLaunches,
+  renderBankrLaunchInfo,
+  renderBankrPlan,
+  renderBankrRegisterPad,
+  renderBankrStatus,
   statusTool,
   verifyClaim,
   verifyLaunch,
@@ -155,39 +163,35 @@ export const Config: z<Config> = z.object({
   apiUrl: z.string(),
 })
 
-function renderJson(value: unknown): { type: 'text'; text: string }[] {
-  return [{ type: 'text', text: JSON.stringify(value, null, 2) }]
-}
-
 const launchShape = {
   name: { type: 'string', required: true, description: 'Token name (1-100 characters).' },
   symbol: { type: 'string', required: true, description: 'Token symbol (1-20 characters).' },
-  launchpadId: { type: 'string', description: "Launchpad id (decimal string). Defaults to config launchpadId. Pad 0 is Bankr's signed pad — register your own with bankr_register_pad; never launch on 0." },
-  launcher: { type: 'string', description: 'Launcher address (0x...). Defaults to the configured wallet; launches always send from the signing wallet.' },
-  quote: { type: 'string', description: "Quote symbol for this chain (e.g. 'WETH', 'USDC') or a 0x token address. Default: the chain's wrapped native." },
-  metadataUri: { type: 'string', description: 'Token metadata URI (e.g. an ipfs:// link); fixed at launch unless metadataAdmin is named.' },
-  metadataAdmin: { type: 'string', description: 'Address that may replace metadataUri after launch (0x...). Omit to fix the URI forever.' },
-  feeRecipient: { type: 'string', description: 'Creator fee recipient (0x...). Default: the launcher. Set this OR feeRecipients, not both.' },
-  feeRecipients: { type: 'array', description: 'Creator take split: [{address, shareBps}] 1-10 entries, shareBps totaling 10000. Alternative to feeRecipient.' },
-  devBuyAmount: { type: 'string', description: 'Dev buy in the quote\'s base units. MUST be a decimal string in quotes (whole wei); JSON numbers are rejected as lossy. The wallet funds it (native msg.value or an ERC-20 approval the SDK sends first).' },
-  devBuySlippageBps: { type: 'number', description: 'Dev-buy slippage floor in bps (default 200). Needs devBuyAmount.' },
-  startFdv: { type: 'string', description: 'Start FDV of the whole supply in quote base units (decimal string). Required for quotes Bankr does not list.' },
-  curveName: { type: 'string', description: "Built-in curve: 'runner_v1' (default), 'degen', or 'thin_topside'. Set curveName OR curve, not both." },
-  curve: { type: 'object', additionalProperties: true, description: 'Custom curve: {bands:[{widthTicks,shareBps}]} (last band widthTicks 0) or {marketCaps:[…]} ranges. Only on pads that allow own curves.' },
-  supply: { type: 'string', description: 'Total supply in token base units (decimal string). Default: the pad\'s.' },
-  fees: { type: 'object', additionalProperties: true, description: 'Fee schedules in pips: {buy:{startPips,steadyPips,decaySecs}, sell:{…}}. Default: the pad\'s. Set fees OR schedule, not both.' },
-  schedule: { type: 'object', additionalProperties: true, description: 'One fee schedule {startPips,steadyPips,decaySecs} for both directions. Alternative to fees.' },
-  holderShareBps: { type: 'number', description: 'Fees to coin holders, bps of the creator take (10000 = all of it). Default: the pad\'s.' },
-  autoLpBps: { type: 'number', description: 'Auto-liquidity share of the creator side, bps. Default: the pad\'s.' },
-  buybackBps: { type: 'number', description: 'Buyback share of the creator side, bps. Default: the pad\'s.' },
-  referrerBps: { type: 'number', description: 'Referrer slice of each fee, bps of the fee. Default: the pad\'s.' },
-  feeCeilingPips: { type: 'number', description: 'With an extension: max base+extension fee together, in pips. Default: the pad\'s.' },
-  vesting: { type: 'object', additionalProperties: true, description: 'Creator vesting: {bps, recipient?, cliffSeconds?, durationSeconds?}. Default: the pad\'s.' },
-  startTime: { type: 'number', description: 'Unix seconds when public trading opens (after now, within the pad\'s window). Default: at launch.' },
-  deadlineSeconds: { type: 'number', description: 'Plan validity window in seconds (default 1200; raise for slow signing).' },
-  extension: { type: 'object', additionalProperties: true, description: "Launch extension passed to the SDK verbatim, e.g. {preset:'sniper_tax',buyPips,sellPips,endSecs}, {preset:'decay_tax',…}, {preset:'pump_brake',…}. Default: none." },
-  salt: { type: 'string', description: 'Explicit bytes32 salt (0x…). Default: derived deterministically from this exact launch intent, so a retry reads back the same token instead of launching twice. Pass your own for vanity pads.' },
-  allowBankrPad: { type: 'boolean', description: "Attempt Bankr's pad 0 anyway (default false; the SDK cannot sign for it and will refuse with AUTHORIZATION_INVALID)." },
+  launchpadId: { type: 'string', description: 'Open launchpad id as a decimal string (e.g. "7"). Defaults to configured launchpadId. Never pass "0" (Bankr\'s signed pad) — call bankr_register_pad first to obtain your own.' },
+  launcher: { type: 'string', description: 'Launcher EVM address (0x…, 42 chars). Defaults to the configured wallet; bankr_launch always broadcasts from the signing wallet.' },
+  quote: { type: 'string', description: 'Quote token symbol listed by bankr_status (e.g. "WETH", "USDC") or a 0x… ERC-20 address. Default: chain wrapped native.' },
+  metadataUri: { type: 'string', description: 'Token metadata URI (e.g. ipfs://…); frozen permanently at launch unless metadataAdmin is set.' },
+  metadataAdmin: { type: 'string', description: 'EVM address (0x…) permitted to update metadataUri post-launch. Omit to freeze metadataUri forever.' },
+  feeRecipient: { type: 'string', description: 'Single creator fee recipient (0x…). Default: launcher. Set feeRecipient OR feeRecipients, not both.' },
+  feeRecipients: { type: 'array', description: 'Creator fee split: 1-10 entries [{address:"0x…", shareBps}] whose shareBps total 10000 (100 bps = 1%). Alternative to feeRecipient.' },
+  devBuyAmount: { type: 'string', description: 'Optional initial dev buy in the quote token\'s smallest base units as a quoted decimal string (no decimal point — e.g. "10000000000000000" for 0.01 18-dec WETH or "25000000" for 25 6-dec USDC; large JSON numbers lose precision and are rejected). Funded from the signing wallet.' },
+  devBuySlippageBps: { type: 'number', description: 'Dev-buy slippage tolerance in bps (100 bps = 1%, default 200). Requires devBuyAmount.' },
+  startFdv: { type: 'string', description: 'Starting fully diluted valuation (FDV) in quote base units as a quoted decimal string. Required only for custom quotes not listed in bankr_status.' },
+  curveName: { type: 'string', description: 'Built-in bonding curve preset: "runner_v1" (default), "degen", or "thin_topside". Set curveName OR curve, not both.' },
+  curve: { type: 'object', additionalProperties: true, description: 'Custom curve: {bands:[{widthTicks,shareBps}]} (last band widthTicks 0) or {marketCaps:[…]}. Supported only on pads that permit custom curves (check bankr_status).' },
+  supply: { type: 'string', description: 'Total token supply in 18-decimal base units as a quoted decimal string (e.g. "1000000000000000000000000000" for 1B tokens). Default: pad default.' },
+  fees: { type: 'object', additionalProperties: true, description: 'Directional swap fee schedules in pips (10000 pips = 1%): {buy:{startPips,steadyPips,decaySecs}, sell:{…}}. Default: pad default. Set fees OR schedule, not both.' },
+  schedule: { type: 'object', additionalProperties: true, description: 'Single fee schedule {startPips,steadyPips,decaySecs} in pips (10000 pips = 1%) applied to both buys and sells. Alternative to fees.' },
+  holderShareBps: { type: 'number', description: 'Share of creator fees routed to token holders in bps (10000 = 100%). Default: pad default.' },
+  autoLpBps: { type: 'number', description: 'Auto-liquidity share of the creator side in bps (100 bps = 1%). Default: pad default.' },
+  buybackBps: { type: 'number', description: 'Buyback share of the creator side in bps (100 bps = 1%). Default: pad default.' },
+  referrerBps: { type: 'number', description: 'Referrer slice of each swap fee in bps (100 bps = 1%). Default: pad default.' },
+  feeCeilingPips: { type: 'number', description: 'With an extension: maximum combined base + extension fee in pips (10000 pips = 1%). Default: pad default.' },
+  vesting: { type: 'object', additionalProperties: true, description: 'Creator token vesting: {bps, recipient?, cliffSeconds?, durationSeconds?}. Default: pad default.' },
+  startTime: { type: 'number', description: 'Unix timestamp (seconds) when public trading opens (must fall within the pad\'s allowed window). Default: immediately at launch.' },
+  deadlineSeconds: { type: 'number', description: 'Plan validity window in seconds (default 1200; increase for slow signers).' },
+  extension: { type: 'object', additionalProperties: true, description: 'Optional hook extension preset passed to the SDK, e.g. {preset:"sniper_tax",buyPips,sellPips,endSecs}, {preset:"decay_tax",…}, or {preset:"pump_brake",…}. Default: none.' },
+  salt: { type: 'string', description: 'Optional explicit bytes32 salt (0x + 64 hex chars). Default: derived deterministically from this launch intent so retries read back the committed token instead of double-launching.' },
+  allowBankrPad: { type: 'boolean', description: 'Override local refusal of Bankr pad 0 (default false; the SDK cannot sign for pad 0 and will fail with AUTHORIZATION_INVALID).' },
 } as const
 
 /** What the execute read-back hooks consult: the attempt ledger plus chain reads. */
@@ -366,22 +370,31 @@ export function apply(ctx: Context, config: Config): void {
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'bankr_status',
     description:
-      'Read the Bankr factory on the configured chain: paused/gated status, named quotes, the launchpad registration bond and levers, and — for a launchpadId (arg or config) — the pad\'s bound terms. Check before registering or launching: a gated chain launches only on Bankr\'s pad 0, which this SDK cannot use.',
+      'Inspect the Bankr launch factory on the configured chain (free read, no signing). '
+      + 'Pass an optional launchpadId (decimal string; defaults to configured launchpadId) to also fetch that pad\'s terms. '
+      + 'Returns factory paused/gated status, supported quote tokens + decimals, registration bond, and pad levers. '
+      + 'Next: if open and you have no pad yet, call bankr_register_pad once per chain (pad 0 is Bankr-signed and unusable); if you have an open launchpadId, call bankr_plan.',
     parameters: {
-      launchpadId: { type: 'string', description: 'Launchpad id (decimal string) whose terms to read. Defaults to config launchpadId.' },
+      launchpadId: { type: 'string', description: 'Optional launchpad id (decimal string, e.g. "7") whose bound terms to inspect. Defaults to configured launchpadId.' },
     } as never,
-    output: { schema: { type: 'object', additionalProperties: true } as never, render: (_a, v) => renderJson(v) as never },
+    output: { schema: { type: 'object', additionalProperties: true } as never, render: (_a, v) => renderBankrStatus(v, opts) as never },
     execute: async (args: never): Promise<unknown> => statusTool(await readDeps(), args as never),
-    presentCall: () => ({ card: 'generic', title: 'Bankr status', kind: 'read' }),
+    presentCall: args => {
+      const id = (args as unknown as { launchpadId?: string })?.launchpadId
+      return { card: 'generic', title: id ? `Bankr status (pad #${id})` : 'Bankr status', kind: 'read' }
+    },
   })))
 
   // ── bankr_plan (dry-run) ───────────────────────────────────────────
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'bankr_plan',
     description:
-      'Dry-run a Bankr launch: validates every term against the pad\'s live ranges and returns the plan — predicted token and pool, the terms that will freeze, economics/volume split, approvals needed, gas estimate. Sends and signs nothing. Plans go stale (start tick is fixed in them): re-plan right before bankr_launch. Workflow: bankr_register_pad once → bankr_plan → bankr_launch.',
+      'Dry-run a Bankr token launch without signing or spending gas. '
+      + 'Pass name, symbol, an open launchpadId (decimal string, never "0"), and optional quote/devBuyAmount (quoted base-unit integer)/curve/fees. '
+      + 'Returns predictedToken, poolId, frozen launch terms, required ERC-20 approvals, and gas estimate. '
+      + 'Next: verify terms (immutable once mined) and check wallet funds with get_balances {"live":true}, then call bankr_launch promptly with the same args (plans go stale when ticks move).',
     parameters: launchShape as never,
-    output: { schema: { type: 'object', additionalProperties: true } as never, render: (_a, v) => renderJson(v) as never },
+    output: { schema: { type: 'object', additionalProperties: true } as never, render: (_a, v) => renderBankrPlan(v, opts) as never },
     execute: async (args: never): Promise<unknown> => planTool(await readDeps(), args as never),
     presentCall: args => ({ card: 'generic', title: `Launch plan ${(args as unknown as { symbol: string }).symbol}`, kind: 'read' }),
   })))
@@ -390,9 +403,12 @@ export function apply(ctx: Context, config: Config): void {
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'bankr_launch',
     description:
-      'Launch a token on Bankr\'s Uniswap v4 hook: one transaction creates the ERC-20 and its locked-liquidity pool. The SDK approves any ERC-20 dev buy, simulates, sends from the configured wallet, and parses the receipt. The wallet funds gas and any devBuyAmount. Needs an open launchpadId (yours from bankr_register_pad, or config) — pad 0 is Bankr-signed and refused. Retries of the same intent read back the committed token instead of launching twice.',
+      'Deploy an ERC-20 token and its locked Uniswap v4 pool on Bankr (executes on-chain via ctx.wallet, funding gas and any devBuyAmount). '
+      + 'Pass name, symbol, an open launchpadId (from bankr_register_pad or config; pad 0 is refused), and optional quote/devBuyAmount (quoted base-unit integer)/curve/fees — dry-run with bankr_plan first. '
+      + 'Returns committed token address, poolId, launchpadId, and txHash (retries of identical intent replay/verify via deterministic salt instead of double-launching). '
+      + 'Next: verify pool/trading/index state with bankr_launch_info; if rejected for gas/balance or pad errors, check get_balances {"live":true} or bankr_status.',
     parameters: launchShape as never,
-    output: { schema: { type: 'object', additionalProperties: true } as never, render: (_a, v) => renderJson(v) as never },
+    output: { schema: { type: 'object', additionalProperties: true } as never, render: (_a, v) => renderBankrLaunch(v, opts) as never },
     execute: async (args: never): Promise<unknown> => {
       ensureHooks()
       const launchArgs = args as unknown as LaunchArgs
@@ -405,7 +421,7 @@ export function apply(ctx: Context, config: Config): void {
           timeoutMs: internals.executeTimeoutMs,
           onTimeout: (ms) => new Error(
             `dsh-bankr-launch: bankr_launch timed out after ${ms}ms — the launch may have committed; `
-            + 'retry and the attempt ledger resolves it before any re-send',
+            + 'retry with identical arguments so the attempt ledger and deterministic-salt check resolve it before any re-send',
           ),
           verify: () => verifyLaunch(deps.client, opts, launchArgs, deps.account),
         })
@@ -428,13 +444,16 @@ export function apply(ctx: Context, config: Config): void {
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'bankr_register_pad',
     description:
-      'Register your own open launchpad on Bankr\'s contracts: one transaction paying the registry bond (see bankr_status for the amount). The signing wallet becomes operator and, by default, sole payee (10000 bps of the pad share). Returns the new launchpadId — pass it to bankr_plan/bankr_launch or set config launchpadId. Required once per chain before launching (pad 0 is Bankr-signed).',
+      'Register your own open Bankr launchpad on the configured chain (one on-chain tx paying the registry bond shown by bankr_status; required once per chain because pad 0 is Bankr-signed). '
+      + 'Pass optional operator (0x…, default signing wallet), payees ([{address, shareBps}] of the pad fee share, default signing wallet at 10000 bps), and metadataUri. '
+      + 'Returns the new launchpadId, txHash, and bondWei paid. '
+      + 'Next: pass the returned launchpadId to bankr_plan and bankr_launch (or save it as launchpadId in config). Check bankr_status and get_balances {"live":true} before calling.',
     parameters: {
-      operator: { type: 'string', description: 'Pad operator (0x...). Default: the signing wallet, which also sends the registration.' },
-      payees: { type: 'array', description: 'Pad payees [{address, shareBps}]: each wallet\'s bps of the pad\'s fee share. Default: the signing wallet at 10000.' },
-      metadataUri: { type: 'string', description: 'Pad branding/metadata URI (inside the registry byte limit).' },
+      operator: { type: 'string', description: 'Optional pad operator EVM address (0x…). Default: the signing wallet.' },
+      payees: { type: 'array', description: 'Optional pad fee payees [{address:"0x…", shareBps}] sharing the pad\'s fee slice (10000 bps = 100%). Default: signing wallet at 10000.' },
+      metadataUri: { type: 'string', description: 'Optional pad branding/metadata URI (must fit the registry byte limit).' },
     } as never,
-    output: { schema: { type: 'object', additionalProperties: true } as never, render: (_a, v) => renderJson(v) as never },
+    output: { schema: { type: 'object', additionalProperties: true } as never, render: (_a, v) => renderBankrRegisterPad(v, opts) as never },
     execute: async (args: never): Promise<unknown> => {
       ensureHooks()
       const padArgs = args as unknown as RegisterPadArgs
@@ -448,7 +467,7 @@ export function apply(ctx: Context, config: Config): void {
           timeoutMs: internals.executeTimeoutMs,
           onTimeout: (ms) => new Error(
             `dsh-bankr-launch: bankr_register_pad timed out after ${ms}ms — the registration may have committed; `
-            + 'retry and the attempt ledger resolves it before any re-send (a fresh registration pays a second bond)',
+            + 'retry with identical arguments so the attempt ledger resolves it before any re-send (a fresh registration pays a second bond)',
           ),
         })
       if (source !== 'ledger') {
@@ -468,12 +487,15 @@ export function apply(ctx: Context, config: Config): void {
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'bankr_launch_info',
     description:
-      'Read one Bankr launch whole: pool/hook/pad/fees/buckets and fee recipients from chain, trading status, the account\'s claimable fee state (default account: the launch\'s first fee recipient), and Bankr\'s index entry (null until indexed). Use to verify a launch landed and to see what is claimable.',
+      'Inspect a single Bankr token launch on-chain and in Bankr\'s index (free read, no signing). '
+      + 'Pass token (0x… ERC-20 address) and optional account (0x… fee recipient; defaults to the launch\'s first fee recipient). '
+      + 'Returns on-chain pool/pad/fee configuration (info: null if not a Bankr launch on this chain), trading status, claimable token/quote fees, and index metadata (null until ~5 confirmations). '
+      + 'Next: if claimable fees exceed gas, collect them with bankr_claim (or bankr_claim_all across all launches).',
     parameters: {
-      token: { type: 'string', required: true, description: 'Token address (0x...).' },
-      account: { type: 'string', description: 'Fee account to read claimable state for (0x...). Default: first fee recipient.' },
+      token: { type: 'string', required: true, description: 'Launched ERC-20 token address (0x…, 42 chars).' },
+      account: { type: 'string', description: 'Optional fee recipient EVM address (0x…) to inspect claimable fees for. Default: launch\'s first fee recipient.' },
     } as never,
-    output: { schema: { type: 'object', additionalProperties: true } as never, render: (_a, v) => renderJson(v) as never },
+    output: { schema: { type: 'object', additionalProperties: true } as never, render: (_a, v) => renderBankrLaunchInfo(v, opts) as never },
     execute: async (args: never): Promise<unknown> => launchInfoTool(await readDeps(), args as never),
     presentCall: args => ({ card: 'generic', title: `Launch info ${(args as unknown as { token: string }).token}`, kind: 'read' }),
   })))
@@ -482,17 +504,23 @@ export function apply(ctx: Context, config: Config): void {
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'bankr_launches',
     description:
-      'List launches from Bankr\'s public index on this chain, newest first (page with the returned cursor). Filter by launchpadId, launcher, builder slug, or a name/symbol/address search. On Ethereum/BNB launches are hidden by default — pass visibility:\'all\' there.',
+      'Browse launches from Bankr\'s public index on the configured chain, newest first (free read, no signing). '
+      + 'Pass optional filters (launchpadId, launcher 0x…, builder slug, q name/symbol/0x search, limit 1-100, cursor from nextCursor, visibility "listed"|"all" — use "all" on Ethereum/BNB where launches are hidden by default). '
+      + 'Returns matching launch rows plus nextCursor. '
+      + 'Next: pass any tokenAddress to bankr_launch_info for authoritative on-chain trading and fee state, or pass nextCursor as cursor for the next page.',
     parameters: {
-      launchpadId: { type: 'string', description: 'Only launches on this pad (decimal string).' },
-      launcher: { type: 'string', description: 'Only launches by this launcher (0x...).' },
-      builder: { type: 'string', description: 'Only launches attributed to this builder slug.' },
-      q: { type: 'string', description: 'Case-insensitive part of name/symbol, or a whole token address.' },
-      limit: { type: 'number', description: 'Page size 1-100 (default 20).' },
-      cursor: { type: 'string', description: 'A previous page\'s nextCursor.' },
-      visibility: { type: 'string', description: "'listed' (default) or 'all' (include hidden)." },
+      launchpadId: { type: 'string', description: 'Optional launchpad id filter (decimal string).' },
+      launcher: { type: 'string', description: 'Optional launcher address filter (0x…).' },
+      builder: { type: 'string', description: 'Optional builder attribution slug filter.' },
+      q: { type: 'string', description: 'Case-insensitive name/symbol substring, or an exact 0x… token address.' },
+      limit: { type: 'number', description: 'Page size from 1 to 100 (default 20).' },
+      cursor: { type: 'string', description: 'Pagination cursor from a previous call\'s nextCursor.' },
+      visibility: { type: 'string', description: '"listed" (default) or "all" (include hidden launches — required on Ethereum and BNB).' },
     } as never,
-    output: { schema: { type: 'object', additionalProperties: true } as never, render: (_a, v) => renderJson(v) as never },
+    output: {
+      schema: { type: 'object', additionalProperties: true } as never,
+      render: (args, v) => renderBankrLaunches(v, opts, args as { visibility?: string }) as never,
+    },
     execute: async (args: never): Promise<unknown> => launchesTool(await readDeps(), args as never),
     presentCall: () => ({ card: 'generic', title: 'Bankr launch index', kind: 'read' }),
   })))
@@ -501,13 +529,16 @@ export function apply(ctx: Context, config: Config): void {
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'bankr_claim',
     description:
-      'Claim one launch\'s trading fees for the account (default: the signing wallet, the usual fee recipient): reads claimable state, sends the claim tx(s), returns hashes and the before-state. Use bankr_launch_info to see what is claimable first; never claim dust below gas.',
+      'Claim accrued trading fees for one Bankr launch (executes on-chain via ctx.wallet). '
+      + 'Pass token (0x… ERC-20 address), optional account (0x… payout recipient, default signing wallet), and optional side ("token" or "quote"; omit to claim both). '
+      + 'Returns pre-claim balances and submitted txHashes (retries verify on-chain zero balance to avoid duplicate claims). '
+      + 'Next: check bankr_launch_info first so fees exceed gas; after claiming, call get_balances {"live":true,"sync":true} to update wallet/treasury balances.',
     parameters: {
-      token: { type: 'string', required: true, description: 'Token address (0x...).' },
-      account: { type: 'string', description: 'Fee account to claim for (0x...). Default: the signing wallet. Claims pay out to this account.' },
-      side: { type: 'string', description: "'token' or 'quote' to claim one currency only; default both." },
+      token: { type: 'string', required: true, description: 'Launched ERC-20 token address (0x…, 42 chars).' },
+      account: { type: 'string', description: 'Optional fee account (0x…) to claim and receive payouts for. Default: signing wallet.' },
+      side: { type: 'string', description: 'Optional single currency to claim: "token" or "quote". Omit to claim both.' },
     } as never,
-    output: { schema: { type: 'object', additionalProperties: true } as never, render: (_a, v) => renderJson(v) as never },
+    output: { schema: { type: 'object', additionalProperties: true } as never, render: (_a, v) => renderBankrClaim(v, opts) as never },
     execute: async (args: never): Promise<unknown> => {
       ensureHooks()
       const claimArgs = args as unknown as ClaimArgs
@@ -521,7 +552,7 @@ export function apply(ctx: Context, config: Config): void {
           timeoutMs: internals.executeTimeoutMs,
           onTimeout: (ms) => new Error(
             `dsh-bankr-launch: bankr_claim timed out after ${ms}ms — the claim may have committed; `
-            + 'retry and the attempt ledger resolves it before any re-send',
+            + 'retry with identical arguments so the attempt ledger and fee-state check resolve it before any re-send',
           ),
           verify: () => verifyClaim(deps.client, (claimArgs.token as `0x${string}`), account),
         })
@@ -537,18 +568,24 @@ export function apply(ctx: Context, config: Config): void {
       }
       return result
     },
-    presentCall: args => ({ card: 'generic', title: `Claim fees ${(args as unknown as { token: string }).token}`, kind: 'execute' }),
+    presentCall: args => {
+      const a = args as unknown as { token: string; side?: string }
+      return { card: 'generic', title: a.side ? `Claim ${a.side} fees ${a.token}` : `Claim fees ${a.token}`, kind: 'execute' }
+    },
   })))
 
   // ── bankr_claim_all (collect everything owed; signs) ───────────────
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'bankr_claim_all',
     description:
-      'Claim everything the account (default: the signing wallet) is owed on this chain — every launch\'s fees plus pull balances — per Bankr\'s account index, as an ordered tx batch with a plan. Available on live chains only (refused on forks).',
+      'Sweep all Bankr launch fees and pull balances owed to an account on the configured chain (executes on-chain via ctx.wallet; live chains only — refused on forks). '
+      + 'Pass optional account (0x… payout recipient; defaults to signing wallet). '
+      + 'Returns ordered txHashes and the executed settlement plan. '
+      + 'Next: call get_balances {"live":true,"sync":true} to confirm swept funds; on fork RPCs or to claim one token selectively, use bankr_claim instead.',
     parameters: {
-      account: { type: 'string', description: 'Account to claim for (0x...). Default: the signing wallet. Payouts go to this account.' },
+      account: { type: 'string', description: 'Optional account (0x…) to sweep fees and pull balances for. Default: signing wallet.' },
     } as never,
-    output: { schema: { type: 'object', additionalProperties: true } as never, render: (_a, v) => renderJson(v) as never },
+    output: { schema: { type: 'object', additionalProperties: true } as never, render: (_a, v) => renderBankrClaimAll(v, opts) as never },
     execute: async (args: never): Promise<unknown> => {
       ensureHooks()
       const claimAllArgs = args as unknown as { account?: string }
@@ -562,7 +599,7 @@ export function apply(ctx: Context, config: Config): void {
           timeoutMs: internals.executeTimeoutMs,
           onTimeout: (ms) => new Error(
             `dsh-bankr-launch: bankr_claim_all timed out after ${ms}ms — the claim may have committed; `
-            + 'retry and the attempt ledger resolves it before any re-send',
+            + 'retry with identical arguments so the attempt ledger resolves it before any re-send',
           ),
         })
       return result

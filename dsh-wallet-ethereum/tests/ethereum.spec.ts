@@ -120,6 +120,22 @@ describe('OwsEthereumCryptoAdapter contract parity', () => {
 
     ows.failWith = 'API_KEY_EXPIRED: The API key has expired'
     await expect(adapter.signTransaction(keyMaterial, '02f8')).rejects.toThrow(/has expired/)
+
+    ows.failWith = 'PASSPHRASE_REQUIRED: Vault passphrase required'
+    await expect(adapter.signMessage(keyMaterial, 'x')).rejects.toThrow(/configure keyRef on the wallet/)
+
+    ows.failWith = 'API_KEY_NOT_FOUND: Key was revoked'
+    await expect(adapter.signMessage(keyMaterial, 'x')).rejects.toThrow(/ows key create/)
+  })
+
+  it('guides callers to provider: "raw" when OWS build lacks signDigest', async () => {
+    const ows = new FakeOws()
+    const adapter = new OwsEthereumCryptoAdapter(ows, 'evm', options)
+    const { keyMaterial } = await adapter.loadKey({ wallet: 'agent-treasury', chain: 'evm', secret: 'pw' })
+    await expect(adapter.signDigest(keyMaterial, `0x${'ab'.repeat(32)}`))
+      .rejects.toThrow(/provider: "raw"/)
+    await expect(adapter.signDigest(keyMaterial, '0x1234'))
+      .rejects.toThrow(/66 chars: 0x \+ 64 hex digits/)
   })
 
   it('rejects key material minted by a different adapter', async () => {

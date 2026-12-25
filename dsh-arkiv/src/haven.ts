@@ -776,15 +776,30 @@ export function normalizeHavenWhere(where: Record<string, unknown> | undefined):
   const normalized: Record<string, unknown> = {};
   for (const [name, value] of Object.entries(where)) {
     if (QUERY_SYSTEM_ATTRS.has(name)) {
+      // Already-tagged SDK values pass through untouched.
+      if (isRecord(value) && typeof value.type === 'string' && 'value' in value) {
+        normalized[name] = value;
+        continue;
+      }
       // System attributes carry fixed types — a bare string predicates as
       // `str` and silently misses ($key is `key`, $owner/$creator `addr`,
       // $expiresAt `u64`).
-      if (name === '$key' && typeof value === 'string') {
-        normalized[name] = key(value as `0x${string}`);
-      } else if ((name === '$owner' || name === '$creator') && typeof value === 'string') {
-        normalized[name] = addr(value as `0x${string}`);
+      if (name === '$key') {
+        const entityKey = requireEntityKey('query filter $key', value);
+        normalized[name] = key(entityKey as `0x${string}`);
+      } else if (name === '$owner' || name === '$creator') {
+        const address = requireTokenAddress(`query filter ${name}`, value);
+        normalized[name] = addr(address as `0x${string}`);
       } else if (name === '$expiresAt') {
-        normalized[name] = u64(typeof value === 'bigint' ? value : BigInt(value as number | string));
+        if (typeof value === 'bigint' && value >= 0n) {
+          normalized[name] = u64(value);
+        } else if (typeof value === 'number' && Number.isInteger(value) && Number.isSafeInteger(value) && value >= 0) {
+          normalized[name] = u64(BigInt(value));
+        } else if (typeof value === 'string' && /^\d+$/.test(value)) {
+          normalized[name] = u64(BigInt(value));
+        } else {
+          fail(`query filter $expiresAt must be a non-negative integer/bigint block or timestamp, got ${JSON.stringify(value)}`);
+        }
       } else {
         normalized[name] = value;
       }

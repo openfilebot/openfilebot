@@ -94,6 +94,65 @@ export function buildDefaultCard(params: {
   }
 }
 
+/** Validate and parse a decimal ERC-8004 tokenId (`agentId`) before calling viem. */
+export function parseAgentIdInput(agentId: bigint | string): bigint {
+  if (typeof agentId === 'bigint') {
+    if (agentId < 0n) {
+      throw new Error(`dsh-erc8004: agentId must be a non-negative integer, got ${agentId.toString()}`)
+    }
+    return agentId
+  }
+  const trimmed = typeof agentId === 'string' ? agentId.trim() : ''
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(
+      `dsh-erc8004: agentId must be a non-negative decimal tokenId string (e.g. "398", without "#"), got ${JSON.stringify(agentId)}`,
+    )
+  }
+  return BigInt(trimmed)
+}
+
+/** Classify common ERC-8004 RPC, balance, and ERC-721 nonexistent-token errors into actionable messages. */
+export function classifyErc8004Error(
+  op: 'tokenURI' | 'ownerOf' | 'register',
+  opts: { chainId: number; identityRegistry: string; agentId?: string | undefined; owner?: string | undefined },
+  error: unknown,
+): Error {
+  const raw = error instanceof Error ? error.message : String(error)
+  if (raw.startsWith('dsh-erc8004:') || raw.includes('treasury blocked register')) {
+    return error instanceof Error ? error : new Error(raw)
+  }
+  const shortReason = raw.split('\n')[0]?.trim() || raw
+  const lower = raw.toLowerCase()
+
+  if (
+    (op === 'tokenURI' || op === 'ownerOf')
+    && /nonexistent|invalid token|owner query for nonexistent|erc721|execution reverted|returned no data/.test(lower)
+  ) {
+    const idLabel = opts.agentId !== undefined ? `agentId ${opts.agentId}` : 'requested agentId'
+    return new Error(
+      `dsh-erc8004: ${idLabel} is not registered on ${opts.identityRegistry} (chain ${opts.chainId}) — verify the decimal tokenId returned by erc8004_register or register first (${shortReason})`,
+      { cause: error },
+    )
+  }
+  if (/insufficient funds|gas required exceeds allowance|exceeds the balance of the account/.test(lower)) {
+    const who = opts.owner ? ` for wallet ${opts.owner}` : ''
+    return new Error(
+      `dsh-erc8004: insufficient native ETH on chain ${opts.chainId}${who} to pay registration gas — inspect balances with get_balances / wallet_info and fund gas before retrying (${shortReason})`,
+      { cause: error },
+    )
+  }
+  if (/\b429\b|rate.?limit|too many requests|econnrefused|enotfound|etimedout|fetch failed|timeout|socket hang up|\b50[234]\b/.test(lower)) {
+    const retryNote = op === 'register'
+      ? ' Retry safely — the attempt ledger resolves any prior broadcast before re-sending.'
+      : ' Retry shortly or verify baseRpcUrl.'
+    return new Error(
+      `dsh-erc8004: ${op} RPC error on chain ${opts.chainId} (${shortReason}).${retryNote}`,
+      { cause: error },
+    )
+  }
+  return new Error(`dsh-erc8004: ${op} failed on chain ${opts.chainId} (${shortReason})`, { cause: error })
+}
+
 export class Erc8004Backend {
   constructor(private readonly opts: Erc8004BackendOpts) {}
 
@@ -123,24 +182,34 @@ export class Erc8004Backend {
   }
 
   async tokenURI(agentId: bigint | string): Promise<string> {
-    const publicClient: any = await this.getPublicClient()
-    const uri: string = await publicClient.readContract({
-      address: this.opts.identityRegistry,
-      abi: ERC8004_ABI,
-      functionName: 'tokenURI',
-      args: [BigInt(agentId)],
-    })
-    return uri
+    const parsedId = parseAgentIdInput(agentId)
+    try {
+      const publicClient: any = await this.getPublicClient()
+      const uri: string = await publicClient.readContract({
+        address: this.opts.identityRegistry,
+        abi: ERC8004_ABI,
+        functionName: 'tokenURI',
+        args: [parsedId],
+      })
+      return uri
+    } catch (error) {
+      throw classifyErc8004Error('tokenURI', { ...this.opts, agentId: parsedId.toString() }, error)
+    }
   }
 
   async ownerOf(agentId: bigint | string): Promise<`0x${string}`> {
-    const publicClient: any = await this.getPublicClient()
-    const owner: `0x${string}` = await publicClient.readContract({
-      address: this.opts.identityRegistry,
-      abi: ERC8004_ABI,
-      functionName: 'ownerOf',
-      args: [BigInt(agentId)],
-    })
-    return owner
+    const parsedId = parseAgentIdInput(agentId)
+    try {
+      const publicClient: any = await this.getPublicClient()
+      const owner: `0x${string}` = await publicClient.readContract({
+        address: this.opts.identityRegistry,
+        abi: ERC8004_ABI,
+        functionName: 'ownerOf',
+        args: [parsedId],
+      })
+      return owner
+    } catch (error) {
+      throw classifyErc8004Error('ownerOf', { ...this.opts, agentId: parsedId.toString() }, error)
+    }
   }
 }

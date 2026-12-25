@@ -212,9 +212,29 @@ export async function ensureIndexers({
 }
 
 async function runCli() {
+  const args = process.argv.slice(2);
+  if (args.includes('-h') || args.includes('--help')) {
+    console.log([
+      'setup-indexers — Idempotently configure public & declarative private Prowlarr indexers',
+      '',
+      'Usage:',
+      '  PROWLARR_API_KEY=<key> node /opt/agent/setup-indexers.mjs [--help]',
+      '',
+      'Environment variables:',
+      '  PROWLARR_API_KEY        Required Prowlarr API key (read from /data/keys/prowlarr.key)',
+      `  INDEXER_MANIFEST_PATH   Optional secret-free manifest JSON (default: ${DEFAULT_MANIFEST_PATH})`,
+      '',
+      'Security: Manifest entries must never embed inline secrets — point keyFile to a 0600 file.',
+    ].join('\n'));
+    return;
+  }
+
   const KEY = process.env.PROWLARR_API_KEY;
   if (!KEY) {
-    console.error('setup-indexers: PROWLARR_API_KEY is not set');
+    console.error(
+      'setup-indexers: PROWLARR_API_KEY is not set. '
+      + 'Fix: run with PROWLARR_API_KEY=$(cat /data/keys/prowlarr.key) node /opt/agent/setup-indexers.mjs',
+    );
     process.exit(1);
   }
 
@@ -238,7 +258,10 @@ async function runCli() {
       const { status } = await api('GET', '/system/status');
       if (status === 200) { ready = true; break; }
       if (status === 401) {
-        console.error('setup-indexers: API key rejected (401) — refusing to continue');
+        console.error(
+          'setup-indexers: API key rejected (HTTP 401) — refusing to continue. '
+          + 'Fix: ensure PROWLARR_API_KEY matches <ApiKey> in /data/prowlarr/config.xml.',
+        );
         break;
       }
     } catch { /* not up yet */ }
@@ -246,7 +269,10 @@ async function runCli() {
     await new Promise(r => setTimeout(r, 3000));
   }
   if (!ready) {
-    console.error('setup-indexers: Prowlarr never became ready; indexers left unconfigured');
+    console.error(
+      'setup-indexers: Prowlarr never became ready at http://127.0.0.1:9696; indexers left unconfigured. '
+      + 'Fix: check supervisorctl -s unix:///data/supervisor.sock status prowlarr and /data/logs/prowlarr.err.log.',
+    );
     process.exit(1);
   }
 

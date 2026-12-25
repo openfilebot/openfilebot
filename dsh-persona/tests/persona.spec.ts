@@ -54,6 +54,9 @@ describe('dsh-persona identity and onboarding UX', () => {
     expect(text).toContain('never invent or hard-code an address')
     expect(text).toContain('EXACTLY-ONCE')
     expect(text).toContain('never report success without read-back evidence')
+    expect(text).toContain('pending_verification')
+    expect(text).toContain('synapse_list_pins')
+    expect(text).toContain('RECOVERY:')
   })
 
   it('keeps FIRST MESSAGE onboarding free of raw tool names and stack jargon', async () => {
@@ -67,6 +70,8 @@ describe('dsh-persona identity and onboarding UX', () => {
     expect(onboarding).toContain('check my wallet/balance')
     expect(onboarding).toContain('inspect a gate')
     expect(onboarding).toContain('verify my on-chain identity')
+    expect(onboarding).toContain('/status')
+    expect(onboarding).toContain('/help')
     expect(onboarding).toContain('only when the user asks for them')
     expect(onboarding).toContain('Never hard-code an address')
 

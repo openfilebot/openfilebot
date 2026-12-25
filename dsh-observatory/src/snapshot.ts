@@ -201,12 +201,13 @@ export function roiFor(launch: LedgerRow, rows: readonly LedgerRow[]): number {
 }
 
 export function summarizeTodos(sessionId: string, todos: readonly { content: string; status: string }[]): TodoViewRow {
+  const activeTask = todos.find(x => x.status === 'in_progress')?.content
   return {
     sessionId,
     pending: todos.filter(x => x.status === 'pending').length,
     inProgress: todos.filter(x => x.status === 'in_progress').length,
     completed: todos.filter(x => x.status === 'completed').length,
-    activeTask: todos.find(x => x.status === 'in_progress')?.content,
+    ...(activeTask !== undefined ? { activeTask } : {}),
   }
 }
 
@@ -214,15 +215,22 @@ export function goalRowFromChange(sessionId: string, change: Record<string, unkn
   const goal = (change['goal'] ?? {}) as Record<string, unknown>
   const blocked = goal['blockedReason'] as Record<string, unknown> | undefined
   if (change['operation'] === 'clear') return { sessionId, phase: 'cleared' }
+  const goalId = typeof goal['id'] === 'string' ? goal['id'] : prev?.goalId
+  const phase = typeof goal['phase'] === 'string' ? goal['phase'] : prev?.phase
+  const activation = prev?.activation
+  const roundsStarted = typeof goal['roundsStarted'] === 'number' ? goal['roundsStarted'] : prev?.roundsStarted
+  const maxGoalRounds = typeof goal['maxGoalRounds'] === 'number' ? goal['maxGoalRounds'] : prev?.maxGoalRounds
+  const blockedCode = blocked && typeof blocked['code'] === 'string' ? blocked['code'] : undefined
+  const objective = typeof goal['objective'] === 'string' ? goal['objective'] : prev?.objective
   return {
     sessionId,
-    goalId: typeof goal['id'] === 'string' ? goal['id'] : prev?.goalId,
-    phase: typeof goal['phase'] === 'string' ? goal['phase'] : prev?.phase,
-    activation: prev?.activation,
-    roundsStarted: typeof goal['roundsStarted'] === 'number' ? goal['roundsStarted'] : prev?.roundsStarted,
-    maxGoalRounds: typeof goal['maxGoalRounds'] === 'number' ? goal['maxGoalRounds'] : prev?.maxGoalRounds,
-    blockedCode: blocked && typeof blocked['code'] === 'string' ? blocked['code'] : undefined,
-    objective: typeof goal['objective'] === 'string' ? goal['objective'] : prev?.objective,
+    ...(goalId !== undefined ? { goalId } : {}),
+    ...(phase !== undefined ? { phase } : {}),
+    ...(activation !== undefined ? { activation } : {}),
+    ...(roundsStarted !== undefined ? { roundsStarted } : {}),
+    ...(maxGoalRounds !== undefined ? { maxGoalRounds } : {}),
+    ...(blockedCode !== undefined ? { blockedCode } : {}),
+    ...(objective !== undefined ? { objective } : {}),
   }
 }
 
@@ -289,13 +297,14 @@ export function buildSnapshot(
   rows: readonly LedgerRow[],
   live: LiveFile,
   query: { since?: string | null; token?: string | null; domain?: string | null } = {},
+  now = Date.now(),
 ): Record<string, unknown> {
   const dom = query.domain && query.domain !== 'all' ? query.domain : null
   const byDom = <T extends { domain?: string }>(items: readonly T[] | undefined): T[] => {
     const list = items ?? []
     return dom ? list.filter(x => x.domain === dom) : [...list]
   }
-  const windowed = filterLedger(rows, query)
+  const windowed = filterLedger(rows, query, now)
   const launches = windowed.filter(row => row.kind === 'launch').map(row => ({
     ...row,
     explorer: explorerUrl(row.chain, 'tx', row.tx) ?? explorerUrl(row.chain, 'address', row.token),
@@ -363,8 +372,12 @@ export function buildSnapshot(
     ...revenue.map(r => r.chain),
     ...catalogRows.map(r => r.chain),
   ])
+  const liveTs = typeof live.ts === 'number' && live.ts > 0 ? live.ts : null
+  const liveAgeMs = liveTs !== null ? Math.max(0, now - liveTs) : null
   return {
-    generatedAt: Date.now(),
+    generatedAt: now,
+    liveTs,
+    liveAgeMs,
     network,
     domains,
     fleet: filteredFleet,

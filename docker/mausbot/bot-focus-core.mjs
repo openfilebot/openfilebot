@@ -50,6 +50,43 @@ const AVATAR_URL_PATTERN = /^\/api\/attachments\/[A-Za-z0-9-]+\.(?:png|jpg|gif|w
 
 const log = (...args) => console.log('bot-focus:', ...args);
 
+export function formatBotFocusHelp() {
+  return [
+    'bot-focus — Multi-domain OpenMausBot specialist fleet installer & reconciler',
+    '',
+    'Usage:',
+    '  node /opt/agent/bot-focus.mjs [--dry-run | --check] [--help]',
+    '',
+    'Options:',
+    '  --dry-run, --check  Validate active playbooks, avatars, skills, and model ID without calling OpenMausBot',
+    '  -h, --help          Show this help message and exit',
+    '',
+    'Environment variables:',
+    '  HAVEN_DOMAINS       Comma-separated active domains (default: music,movies,tv,games,stepmania)',
+    '  OMB_PORT            OpenMausBot loopback port (default: 8799)',
+    '  OMB_DATA_DIR        OpenMausBot state directory (default: /data/openmausbot)',
+    '  OMB_BOT_FOCUS_OFF=1 Skip automatic bot installation & reconciliation',
+    '  HAROLD_BOT_MD       Optional override path for the music (Harold) bot.md playbook',
+  ].join('\n');
+}
+
+export function inspectFleetPlan(env = process.env) {
+  const playbooks = loadFleetPlaybooks(env);
+  const defaultModel = resolveDefaultModelId(env);
+  return {
+    defaultModel,
+    disabled: String(env.OMB_BOT_FOCUS_OFF || '').trim() === '1',
+    bots: playbooks.map(pb => ({
+      domainId: pb.domainId,
+      name: pb.name,
+      instanceId: pb.instanceId,
+      skills: pb.skills.map(s => s.name),
+      hasAvatar: Boolean(pb.avatarFile && existsSync(pb.avatarFile)),
+      botMdPath: pb.botMdPath,
+    })),
+  };
+}
+
 /**
  * Parse the playbook bot.md: top-level name, the agents[0] instructions
  * block scalar (the soul), avatar path, and skill names. Pure.
@@ -203,7 +240,10 @@ export function loadPlaybook(domainId = 'music') {
 
   const botMdPath = candidates.find(c => existsSync(c));
   if (!botMdPath) {
-    throw new Error(`Playbook for domain "${domainId}" not found (tried: ${candidates.join(', ')})`);
+    throw new Error(
+      `Playbook for domain "${domainId}" not found (tried: ${candidates.join(', ')}). `
+      + 'Fix: verify /opt/playbooks/<domain>/bot.md exists, set HAVEN_DOMAINS to valid shipped domains, or set HAROLD_BOT_MD for music.',
+    );
   }
   const dir = dirname(botMdPath);
   const parsed = parsePlaybook(readFileSync(botMdPath, 'utf8'));
@@ -615,7 +655,11 @@ export async function main() {
     await new Promise(r => setTimeout(r, POLL_MS));
   }
   if (!(await getHealth())) {
-    log(`openmausbot not healthy at ${API}/api/health after ${MAX_WAIT_MS} ms; giving up`);
+    log(
+      `openmausbot not healthy at ${API}/api/health after ${MAX_WAIT_MS} ms; giving up. `
+      + 'Fix: check supervisorctl -s unix:///data/supervisor.sock status openmausbot and /data/logs/openmausbot.err.log, '
+      + 'or override OMB_PORT / disable with OMB_BOT_FOCUS_OFF=1.',
+    );
     process.exit(1);
   }
 

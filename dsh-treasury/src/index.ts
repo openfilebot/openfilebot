@@ -23,7 +23,10 @@ import {
   BUDGET_CATEGORIES,
   computeRunway,
   computeTreasuryState,
+  CRITICAL_INFERENCE_CAP_USD,
   defaultBudgetAllocation,
+  formatMicroUsd,
+  formatRunwayDays,
 } from './haven.ts'
 import type { BudgetAllocation, BudgetCategory, CostDecision, TreasuryState } from './haven.ts'
 import { balanceKey, treasuryDomain } from './domain.ts'
@@ -37,6 +40,8 @@ export {
   computeTreasuryState,
   CRITICAL_INFERENCE_CAP_USD,
   defaultBudgetAllocation,
+  formatMicroUsd,
+  formatRunwayDays,
   INFINITE_RUNWAY_DAYS,
   isBudgetAvailable,
 } from './haven.ts'
@@ -44,6 +49,42 @@ export type { BudgetAllocation, BudgetCategory, CostDecision, TreasuryState } fr
 export { balanceKey, chainBalanceSchema, expenseSchema, treasuryDomain } from './domain.ts'
 export type { ChainBalance, Expense, TreasuryDomain } from './domain.ts'
 export type { ExpenseInput, TreasuryReport, TreasuryStateChange } from './types.ts'
+
+/**
+ * Render a {@link TreasuryReport} as concise, human- and model-readable status
+ * text with dollar figures, runway, policy posture, and next-step guidance.
+ * @param report - snapshot from `ctx.treasury.report()`.
+ * @returns readable multi-line treasury summary.
+ */
+export function formatTreasuryReport(report: TreasuryReport): string {
+  const fundedRows = report.balances.length
+  const total = formatMicroUsd(report.totalValueUsd)
+  const burn = `${formatMicroUsd(report.dailyBurnUsd)}/day`
+  const runway = formatRunwayDays(report.runwayDays, report.dailyBurnUsd)
+  const posture = fundedRows === 0
+    ? 'unsynced ledger (policy gate dormant until first live sync)'
+    : report.state === 'funded'
+      ? 'normal operation (>30d runway; category caps enforced)'
+      : report.state === 'low'
+        ? 'cost-conscious (8–30d runway; reserve locked, category caps enforced)'
+        : report.state === 'critical'
+          ? `survival mode (1–7d runway; only infrastructure, storage, and inference <${formatMicroUsd(CRITICAL_INFERENCE_CAP_USD)} permitted)`
+          : 'halted (0d runway; costed inference and tools denied until funded)'
+  const budgetLine = BUDGET_CATEGORIES.map(c => `${c} ${report.budget[c]}%`).join(', ')
+  const next = fundedRows === 0
+    ? 'Next: call get_balances with {"live":true,"sync":true} to sync on-chain balances, or wallet_info for the funding address.'
+    : report.state === 'depleted' || report.state === 'critical'
+      ? 'Next: fund the agent wallet (call wallet_info for the address) and run get_balances with {"live":true,"sync":true} to restore runway.'
+      : report.state === 'low'
+        ? 'Next: monitor burn or top up the wallet (wallet_info) and refresh with get_balances {"live":true,"sync":true}.'
+        : 'Next: run get_balances with {"live":true,"sync":true} after deposits or major spends to keep runway current.'
+  return [
+    `Treasury state: ${report.state.toUpperCase()} — ${posture}`,
+    `- Value: ${total} across ${fundedRows} balance row${fundedRows === 1 ? '' : 's'} | Burn: ${burn} | Runway: ${runway}`,
+    `- Budget caps: ${budgetLine}`,
+    next,
+  ].join('\n')
+}
 
 /** Stable machine-readable failure codes of the treasury ledger. */
 export type TreasuryErrorCode = 'invalid-budget' | 'invalid-expense' | 'invalid-balance'
@@ -115,7 +156,8 @@ function resolveBudget(budget: BudgetAllocation | undefined): BudgetAllocation {
     total += share
   }
   if (total !== 100) {
-    throw new TreasuryError('invalid-budget', `budget percentages must total 100, got ${total}`)
+    const breakdown = BUDGET_CATEGORIES.map(c => `${c}=${budget[c]}`).join(', ')
+    throw new TreasuryError('invalid-budget', `budget percentages must total 100, got ${total} (${breakdown})`)
   }
   return budget
 }
@@ -215,7 +257,10 @@ export class Treasury {
       validateBalance(balance)
       const key = balanceKey(balance)
       if (keep.has(key)) {
-        throw new TreasuryError('invalid-balance', `duplicate balance row for ${key}`)
+        throw new TreasuryError(
+          'invalid-balance',
+          `duplicate balance row for "${key}" — merge amounts per chain:token before calling updateBalances`,
+        )
       }
       keep.add(key)
     }
@@ -237,7 +282,10 @@ export class Treasury {
    */
   async recordExpense(input: ExpenseInput): Promise<TreasuryReport> {
     if (!BUDGET_CATEGORIES.includes(input.category)) {
-      throw new TreasuryError('invalid-expense', `unknown budget category "${String(input.category)}"`)
+      throw new TreasuryError(
+        'invalid-expense',
+        `unknown budget category "${String(input.category)}" (known: ${BUDGET_CATEGORIES.join(', ')})`,
+      )
     }
     if (!Number.isInteger(input.amount) || input.amount < 0) {
       throw new TreasuryError('invalid-expense', `expense amount must be a non-negative integer (µUSD), got ${input.amount}`)

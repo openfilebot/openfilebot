@@ -57,7 +57,10 @@ export function parseLaunchpadId(value: unknown, field: string): bigint {
   if (typeof value === 'bigint' && value >= 0n) return value
   if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return BigInt(value)
   if (typeof value === 'string' && /^\d+$/.test(value.trim())) return BigInt(value.trim())
-  throw new Error(`dsh-bankr-launch: ${field} must be a decimal-string uint64 launchpad id`)
+  throw new Error(
+    `dsh-bankr-launch: ${field} must be a decimal-string uint64 launchpad id `
+    + '(non-negative integer string such as "1"; call bankr_register_pad to register your own open pad)',
+  )
 }
 
 /** Chain by EIP-155 id across the SDK's table, or undefined. */
@@ -98,7 +101,10 @@ export function resolveChainOpts(config: {
       )
     }
     if (chain !== undefined && chain !== byId) {
-      throw new Error(`dsh-bankr-launch: chain "${chain}" disagrees with chainId ${config.chainId} (${byId})`)
+      throw new Error(
+        `dsh-bankr-launch: chain "${chain}" disagrees with chainId ${config.chainId} (${byId}) — `
+        + `align chain and chainId in bankr-launch config (or omit one)`,
+      )
     }
     chain = byId
   }

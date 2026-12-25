@@ -10,7 +10,7 @@ import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import * as erc8004 from '../src/index.ts'
-import { buildDefaultCard, Erc8004Backend } from '../src/erc8004.ts'
+import { buildDefaultCard, classifyErc8004Error, Erc8004Backend, parseAgentIdInput } from '../src/erc8004.ts'
 import { MemoryCredentials } from '../../dsh-wallet/tests/helpers/memory-credentials.ts'
 import { checkSessionLog as __checkSessionLog } from '@deepseek-ai/dsh-session'
 import type { SessionHeader as __SessionHeader, SessionId as __SessionId } from '@deepseek-ai/dsh-session'
@@ -548,5 +548,71 @@ describe('sepolia chain default', () => {
     expect(yml).toContain('chainId: 11155111')
     expect(yml).toContain('https://ethereum-sepolia-rpc.publicnode.com')
     expect(yml).not.toContain('84532')
+  })
+})
+
+describe('erc8004 UX: validation, error classification, card overrides, and renderers', () => {
+  it('parseAgentIdInput accepts clean decimals and rejects #prefixed/negative/non-numeric IDs', () => {
+    expect(parseAgentIdInput('398')).toBe(398n)
+    expect(parseAgentIdInput(' 0 ')).toBe(0n)
+    expect(parseAgentIdInput(42n)).toBe(42n)
+    expect(() => parseAgentIdInput('#398')).toThrow(/without "#"/)
+    expect(() => parseAgentIdInput('')).toThrow(/non-negative decimal/)
+    expect(() => parseAgentIdInput('-1')).toThrow(/non-negative decimal/)
+    expect(() => parseAgentIdInput(-1n)).toThrow(/non-negative integer/)
+  })
+
+  it('classifyErc8004Error translates nonexistent token reverts, insufficient gas, and RPC errors', () => {
+    const opts = { chainId: 11155111, identityRegistry: '0x8004A818BFB912233c491871b3d84c89A494BD9e', agentId: '999', owner: '0xabc' }
+    expect(classifyErc8004Error('tokenURI', opts, new Error('ERC721NonexistentToken(999)')).message)
+      .toContain('agentId 999 is not registered')
+    expect(classifyErc8004Error('register', opts, new Error('insufficient funds for gas * price + value')).message)
+      .toContain('get_balances')
+    expect(classifyErc8004Error('register', opts, new Error('HTTP 429 rate limit exceeded')).message)
+      .toContain('attempt ledger')
+  })
+
+  it('buildCard applies mcpEndpoint override cleanly without leaking top-level helper keys', async () => {
+    const { ctx, rt } = await harness()
+    const owner = await ctx.wallet.address('agent')
+    const card = rt.buildCard(owner, { name: 'Custom', mcpEndpoint: 'https://mcp.example/v1', filename: 'custom.json' })
+    const mcp = card.endpoints.find((e: any) => e.name === 'MCP')
+    expect(mcp?.endpoint).toBe('https://mcp.example/v1')
+    expect('mcpEndpoint' in card).toBe(false)
+    expect('filename' in card).toBe(false)
+  })
+
+  it('erc8004 tools validate bad tokenUri / agentId and render next-step guidance', async () => {
+    const { execute } = await harness()
+
+    // Reject bare CID without URI scheme and empty tokenUri before hitting wallet/chain.
+    const bareCid = await execute('erc8004_register', { tokenUri: 'bafybeihhal5hlbylkibniig6j72wdrm7lr4nf6z47natleh2jkyosrg7di' })
+    expect(bareCid.isError).toBe(true)
+    expect(JSON.stringify(bareCid.content)).toContain('ipfs://')
+
+    const badAgentId = await execute('erc8004_token_uri', { agentId: '#398' })
+    expect(badAgentId.isError).toBe(true)
+    expect((badAgentId.content[0] as { text: string }).text).toContain('without "#"')
+
+    // Enriched renderers keep raw value in content[0] and add progressive-disclosure context.
+    const cardRes = await execute('erc8004_build_card', { name: 'Preview Bot', mcpEndpoint: 'https://bot.example/mcp' })
+    expect(cardRes.isError).toBe(false)
+    expect(cardRes.content).toHaveLength(2)
+    expect((cardRes.content[1] as { text: string }).text).toContain('erc8004_register')
+
+    const regRes = await execute('erc8004_register', { name: 'Registered Bot' })
+    expect(regRes.isError).toBe(false)
+    const regText = (regRes.content[0] as { text: string }).text
+    expect(regText).toContain('piece bafkpiece123')
+    expect(regText).toContain('erc8004_token_uri')
+
+    const uriRes = await execute('erc8004_token_uri', { agentId: '398' })
+    expect(uriRes.content).toHaveLength(2)
+    expect((uriRes.content[1] as { text: string }).text).toContain('erc8004_owner_of')
+
+    const ownerRes = await execute('erc8004_owner_of', { agentId: '398' })
+    expect(ownerRes.content).toHaveLength(2)
+    expect((ownerRes.content[0] as { text: string }).text.startsWith('0x')).toBe(true)
+    expect((ownerRes.content[1] as { text: string }).text).toContain('erc8004_token_uri')
   })
 })

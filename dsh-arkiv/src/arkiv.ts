@@ -140,6 +140,54 @@ export function resolveChainForRpcUrl(rpcUrl: string, chains: ArkivChains, acces
   return chains.rabdi({ accessKey });
 }
 
+/**
+ * Classify common Arkiv RPC, gas, rate-limit, and key errors into actionable
+ * recovery messages while preserving the original error detail.
+ */
+export function classifyArkivError(op: string, rpcUrl: string, error: unknown): Error {
+  const raw = error instanceof Error ? error.message : String(error);
+  if (raw.startsWith('dsh-arkiv:')) {
+    return error instanceof Error ? error : new Error(raw);
+  }
+  const lower = raw.toLowerCase();
+  const isWrite = op === 'createEntity' || op === 'createEntities' || op === 'updateEntity' || op === 'extendEntity';
+
+  if (/\b429\b|rate.?limit|too many requests/.test(lower)) {
+    return new Error(
+      `dsh-arkiv: ${op} rate-limited by Arkiv RPC (${raw}) — configure accessKeyRef for the keyed Rabdi endpoint or back off before retrying`,
+      { cause: error },
+    );
+  }
+  if (/insufficient funds|gas required exceeds allowance|underpriced|max fee per gas less than block base fee/.test(lower)) {
+    return new Error(
+      `dsh-arkiv: ${op} failed due to gas/balance (${raw}) — check and fund the Arkiv signer wallet balance before retrying`,
+      { cause: error },
+    );
+  }
+  if (/nonce too low|already known|replacement transaction/.test(lower)) {
+    return new Error(
+      `dsh-arkiv: ${op} hit a nonce conflict (${raw}) — a prior transaction may still be pending or already mined; verify on-chain state with arkiv_query before retrying`,
+      { cause: error },
+    );
+  }
+  if (/econnrefused|enotfound|etimedout|fetch failed|socket hang up|network error|timeout|\b50[234]\b/.test(lower)) {
+    const writeHint = isWrite
+      ? ' If a write may have reached the chain, check arkiv_query (e.g. by sha256_ct or $key) before re-sending.'
+      : '';
+    return new Error(
+      `dsh-arkiv: ${op} could not reach Arkiv RPC at ${rpcUrl} (${raw}) — verify rpcUrl connectivity and retry.${writeHint}`,
+      { cause: error },
+    );
+  }
+  if (/revert|execution reverted/.test(lower)) {
+    return new Error(
+      `dsh-arkiv: ${op} reverted on-chain (${raw}) — verify entity key ownership, expiry, and Haven attributes via arkiv_query`,
+      { cause: error },
+    );
+  }
+  return new Error(`dsh-arkiv: ${op} failed (${raw})`, { cause: error });
+}
+
 export class ArkivBackend {
   constructor(private readonly opts: ArkivBackendOpts) {}
 
@@ -147,7 +195,16 @@ export class ArkivBackend {
     const { createWalletClient } = await import('@arkiv-network/sdk');
     const { privateKeyToAccount } = await import('viem/accounts');
     const chains = await import('@arkiv-network/sdk/chains');
-    const pk = (await this.opts.getPrivateKey()) as Hex;
+    const rawPk = (await this.opts.getPrivateKey()).trim();
+    if (!/^0x[0-9a-fA-F]{64}$/.test(rawPk)) {
+      const hint = /^[0-9a-fA-F]{64}$/.test(rawPk)
+        ? 'missing "0x" prefix'
+        : 'expected 0x + 64 hex characters';
+      throw new Error(
+        `dsh-arkiv: credential ${this.opts.privateKeyRef} is not a valid 32-byte hex private key (${hint}) — update ${this.opts.privateKeyRef} in the credential store or environment`,
+      );
+    }
+    const pk = rawPk as Hex;
     const account = privateKeyToAccount(pk);
     const chain = resolveChainForRpcUrl(this.opts.rpcUrl, chains, this.opts.accessKey ?? '');
     const transport = (await import('viem')).http(this.opts.rpcUrl);
@@ -172,8 +229,12 @@ export class ArkivBackend {
   }
 
   async createEntity(params: { payload: Uint8Array; contentType: string; attributes?: Record<string, unknown>; expiresIn?: number; grp?: string }): Promise<{ key: Hex; txHash: Hex }> {
-    const client = await this.getWalletClient();
-    return createEntityWithClient(client as ArkivCreateClient, { ...params, schema: this.opts.schema });
+    try {
+      const client = await this.getWalletClient();
+      return await createEntityWithClient(client as ArkivCreateClient, { ...params, schema: this.opts.schema });
+    } catch (error) {
+      throw classifyArkivError('createEntity', this.opts.rpcUrl, error);
+    }
   }
 
   /**
@@ -182,66 +243,82 @@ export class ArkivBackend {
    * before this runs, so a chain revert is gas/chain state — never shape.
    */
   async createEntities(records: Array<{ payload: Uint8Array; contentType: string; attributes?: Record<string, unknown>; expiresIn?: number; grp?: string }>): Promise<Array<{ key: Hex; txHash: Hex }>> {
-    const client = await this.getWalletClient();
-    return createEntitiesWithClient(client as ArkivBatchClient, records.map(record => ({ ...record, schema: this.opts.schema })));
+    try {
+      const client = await this.getWalletClient();
+      return await createEntitiesWithClient(client as ArkivBatchClient, records.map(record => ({ ...record, schema: this.opts.schema })));
+    } catch (error) {
+      throw classifyArkivError('createEntities', this.opts.rpcUrl, error);
+    }
   }
 
   async updateEntity(params: { key: Hex; payload: Uint8Array; contentType: string; attributes?: Record<string, unknown>; expiresIn?: number; grp?: string }): Promise<{ txHash: Hex }> {
-    const client = await this.getWalletClient();
-    const grp = typeof params.attributes?.grp === 'string' ? params.attributes.grp : params.grp;
-    const schema = this.opts.schema ?? schemaForGrp(grp ?? 'haven.video.full');
-    const { ExpirationTime } = await import('@arkiv-network/sdk');
-    const values: Record<string, unknown> = {
-      ...params.attributes,
-      payload: params.payload,
-      content_type: params.contentType,
-    };
-    // SDK 1.x: patchEntity takes ONE params object {schema, entityKey, set, unset}
-    // and cannot move the expiry — that is extendEntity's job.
-    const { txHash } = await (client as any).patchEntity({ schema, entityKey: params.key, set: values });
-    if (params.expiresIn) {
-      const expiration = ExpirationTime.fromSeconds(params.expiresIn);
-      await (client as any).extendEntity({ entityKey: params.key, expiration });
+    try {
+      const client = await this.getWalletClient();
+      const grp = typeof params.attributes?.grp === 'string' ? params.attributes.grp : params.grp;
+      const schema = this.opts.schema ?? schemaForGrp(grp ?? 'haven.video.full');
+      const { ExpirationTime } = await import('@arkiv-network/sdk');
+      const values: Record<string, unknown> = {
+        ...params.attributes,
+        payload: params.payload,
+        content_type: params.contentType,
+      };
+      // SDK 1.x: patchEntity takes ONE params object {schema, entityKey, set, unset}
+      // and cannot move the expiry — that is extendEntity's job.
+      const { txHash } = await (client as any).patchEntity({ schema, entityKey: params.key, set: values });
+      if (params.expiresIn) {
+        const expiration = ExpirationTime.fromSeconds(params.expiresIn);
+        await (client as any).extendEntity({ entityKey: params.key, expiration });
+      }
+      return { txHash };
+    } catch (error) {
+      throw classifyArkivError('updateEntity', this.opts.rpcUrl, error);
     }
-    return { txHash };
   }
 
   async extendEntity(params: { key: Hex; expiresIn: number }): Promise<{ txHash: Hex }> {
-    const client = await this.getWalletClient();
-    const { ExpirationTime } = await import('@arkiv-network/sdk');
-    const expiration = ExpirationTime.fromSeconds(params.expiresIn);
-    const { txHash } = await (client as any).extendEntity({ entityKey: params.key, expiration });
-    return { txHash };
+    try {
+      const client = await this.getWalletClient();
+      const { ExpirationTime } = await import('@arkiv-network/sdk');
+      const expiration = ExpirationTime.fromSeconds(params.expiresIn);
+      const { txHash } = await (client as any).extendEntity({ entityKey: params.key, expiration });
+      return { txHash };
+    } catch (error) {
+      throw classifyArkivError('extendEntity', this.opts.rpcUrl, error);
+    }
   }
 
   async queryEntities(query: { where?: Record<string, unknown>; limit?: number }): Promise<any[]> {
-    const client = await this.getPublicClient();
-    // Use arkiv query builder: select + where + fetch
-    let builder: any = client.select({
-      $key: true,
-      $owner: true,
-      $creator: true,
-      $createdAt: true,
-      $expiresAt: true,
-      $attributes: true,
-      payload: true,
-      content_type: true,
-    });
-    if (query.where) {
-      const { and, eq } = await import('@arkiv-network/sdk/query');
-      // Every filter entry ANDed: single-entry {sha256_ct} dedup lookups and
-      // multi-entry {grp, gate_type} feed scopes share one path. Values are
-      // pre-normalized (haven.ts) to the wire types they compare against.
-      const entries = Object.entries(query.where);
-      if (entries.length === 1) {
-        const [k, v] = entries[0] as [string, unknown];
-        builder = builder.where(eq(k, v as any));
-      } else if (entries.length > 1) {
-        builder = builder.where(and(entries.map(([k, v]) => eq(k, v as any))));
+    try {
+      const client = await this.getPublicClient();
+      // Use arkiv query builder: select + where + fetch
+      let builder: any = client.select({
+        $key: true,
+        $owner: true,
+        $creator: true,
+        $createdAt: true,
+        $expiresAt: true,
+        $attributes: true,
+        payload: true,
+        content_type: true,
+      });
+      if (query.where) {
+        const { and, eq } = await import('@arkiv-network/sdk/query');
+        // Every filter entry ANDed: single-entry {sha256_ct} dedup lookups and
+        // multi-entry {grp, gate_type} feed scopes share one path. Values are
+        // pre-normalized (haven.ts) to the wire types they compare against.
+        const entries = Object.entries(query.where);
+        if (entries.length === 1) {
+          const [k, v] = entries[0] as [string, unknown];
+          builder = builder.where(eq(k, v as any));
+        } else if (entries.length > 1) {
+          builder = builder.where(and(entries.map(([k, v]) => eq(k, v as any))));
+        }
       }
+      if (query.limit) builder = builder.limit(query.limit);
+      const result = await builder.fetch();
+      return result.entities ?? result;
+    } catch (error) {
+      throw classifyArkivError('queryEntities', this.opts.rpcUrl, error);
     }
-    if (query.limit) builder = builder.limit(query.limit);
-    const result = await builder.fetch();
-    return result.entities ?? result;
   }
 }

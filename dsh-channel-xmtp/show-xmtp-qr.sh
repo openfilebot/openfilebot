@@ -11,9 +11,31 @@
 #           DM_URL=https://convo.space/dm/0x... ./show-xmtp-qr.sh
 set -euo pipefail
 
+# ── Help ─────────────────────────────────────────────────────────────────
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+  cat <<'USAGE'
+Usage: ./show-xmtp-qr.sh
+
+Display a scannable terminal QR code for starting an XMTP DM with the agent.
+
+Environment overrides:
+  ADDRESS   0x-prefixed 40-hex-char EVM address (default: production agent)
+  ENV_NAME  XMTP environment label (default: production)
+  DM_URL    Full deep link to encode (default: https://convo.space/dm/<ADDRESS>)
+
+Renderer priority: qrencode -> npx qrcode-terminal -> python3 qrcode[pil]
+USAGE
+  exit 0
+fi
+
 # ── Config ───────────────────────────────────────────────────────────────
 ADDRESS="${ADDRESS:-0xa85dD3FbD8C2c831Ef156036F14638CcFf03b44e}"
 ENV_NAME="${ENV_NAME:-production}"
+if [[ ! "${ADDRESS}" =~ ^0x[0-9a-fA-F]{40}$ ]]; then
+  echo "Error: ADDRESS must be a 0x-prefixed 40-hex-character EVM address (got: ${ADDRESS})" >&2
+  echo "Fix:   ADDRESS=0xYour40HexAddress ./show-xmtp-qr.sh" >&2
+  exit 2
+fi
 # Convo deep link — the QR payload. Convo, Converse and xmtp.chat all
 # resolve an EOA address to the same inbox on the given XMTP network.
 DM_URL="${DM_URL:-https://convo.space/dm/${ADDRESS}}"

@@ -15,6 +15,8 @@ import {
   computeTreasuryState,
   CRITICAL_INFERENCE_CAP_USD,
   defaultBudgetAllocation,
+  formatMicroUsd,
+  formatRunwayDays,
   INFINITE_RUNWAY_DAYS,
 } from '../src/haven.ts'
 import type { TreasuryStateChange } from '../src/types.ts'
@@ -76,6 +78,33 @@ describe('haven-core concept port (pure)', () => {
     expect(authorizeCost('critical', 'tools', 1, budget, 0).approved).toBe(false)
     // depleted: everything denied.
     expect(authorizeCost('depleted', 'infrastructure', 0, budget, 0).approved).toBe(false)
+  })
+
+  it('formats µUSD, runway days, and treasury reports with readable policy posture', async () => {
+    expect(formatMicroUsd(0)).toBe('$0.00')
+    expect(formatMicroUsd(12_340_000)).toBe('$12.34')
+    expect(formatMicroUsd(50_000)).toBe('$0.05')
+    expect(formatMicroUsd(2_500)).toBe('$0.0025')
+    expect(formatMicroUsd(5)).toBe('$0.000005')
+    expect(formatRunwayDays(INFINITE_RUNWAY_DAYS, 0)).toBe('unlimited (no active burn)')
+    expect(formatRunwayDays(12, 100_000)).toBe('12d')
+
+    const { ctx } = await harness({ config: { fixedDailyBurnUsd: 1_000_000 } })
+    const unsynced = treasury.formatTreasuryReport(ctx.treasury.report())
+    expect(unsynced).toContain('unsynced ledger')
+    expect(unsynced).toContain('get_balances')
+
+    await ctx.treasury.updateBalances([usd(5_000_000)]) // 5d -> critical
+    const critical = treasury.formatTreasuryReport(ctx.treasury.report())
+    expect(critical).toContain('CRITICAL')
+    expect(critical).toContain('survival mode')
+    expect(critical).toContain('$5.00')
+    expect(critical).toContain('wallet_info')
+
+    // Actionable authorizeCost reasons explain the exact cap/threshold
+    const budget = defaultBudgetAllocation()
+    expect(authorizeCost('funded', 'inference', 1, budget, 40).reason).toContain('40% spent vs 38% cap')
+    expect(authorizeCost('critical', 'inference', CRITICAL_INFERENCE_CAP_USD, budget, 0).reason).toContain('$0.10')
   })
 })
 

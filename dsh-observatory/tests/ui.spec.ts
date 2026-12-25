@@ -50,3 +50,41 @@ describe('autonomous goals panel', () => {
     expect(page).toContain('Autonomous Goals')
   })
 })
+
+describe('dashboard UX, accessibility, and live-state polish', () => {
+  it('includes explicit loading, stale, and offline/reconnecting states plus refresh control', () => {
+    expect(page).toContain('loading-state')
+    expect(page).toContain('conn-pill')
+    expect(page).toContain('offline-banner')
+    expect(page).toContain('stale-banner')
+    expect(page).toContain('Retry now')
+    expect(page).toContain('refresh-btn')
+    expect(page).toContain('visibilitychange')
+  })
+
+  it('provides search filtering, keyboard ergonomics, and copyable IDs with clipboard fallback', () => {
+    expect(page).toContain('filter-input')
+    expect(page).toContain('filter-clear')
+    expect(page).toContain('filter-count')
+    expect(page).toContain('filterQuery = input.value\n')
+    expect(page).not.toContain('filterQuery = input.value.trim()')
+    expect(page).toContain('const q = filterQuery.trim()')
+    expect(page).toContain('COPY_KEYS')
+    expect(page).toContain('copyText')
+    expect(page).toContain("execCommand('copy')")
+    expect(page).toContain("e.key === '/'")
+    expect(page).toContain("e.key === 'Escape'")
+    expect(page).not.toContain('<select')
+  })
+
+  it('ships relative timestamps, health summary strip, and accessible ARIA/keyboard markup', () => {
+    expect(page).toContain('fmtRelTime')
+    expect(page).toContain('makeTimeEl')
+    expect(page).toContain('health-summary')
+    expect(page).toContain('skip-link')
+    expect(page).toContain('aria-pressed')
+    expect(page).toContain('progressbar')
+    expect(page).toContain('prefers-reduced-motion')
+    expect(page).toContain("th.scope = 'col'")
+  })
+})

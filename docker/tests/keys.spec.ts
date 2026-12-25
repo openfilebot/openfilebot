@@ -3,8 +3,21 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { computeEvenSplit, formatUnitsDecimal, loadFleetDirectory, parseUnitsDecimal } from '../haven-fund.mjs'
-import { domainHdIndex, instantiateKeys, normalizeEvmKey } from '../keys.mjs'
+import {
+  computeEvenSplit,
+  formatHavenFundHelp,
+  formatUnitsDecimal,
+  loadFleetDirectory,
+  parseHavenFundArgs,
+  parseUnitsDecimal,
+} from '../haven-fund.mjs'
+import {
+  domainHdIndex,
+  formatKeysHelp,
+  instantiateKeys,
+  normalizeEvmKey,
+  parseKeysArgs,
+} from '../keys.mjs'
 import { DEFAULT_DOMAIN_IDS, resolveActiveDomains } from '../mausbot/domains.mjs'
 
 const tempDirs: string[] = []
@@ -166,5 +179,37 @@ describe('haven-fund math helpers', () => {
     const split = computeEvenSplit(parseUnitsDecimal('0.001', 18), 5, parseUnitsDecimal('0.002', 18))
     expect(split.perRecipient).toBe(0n)
     expect(split.totalDispersed).toBe(0n)
+  })
+})
+
+describe('keys & haven-fund CLI ergonomics', () => {
+  it('parses keys.mjs CLI flags cleanly and rejects unknown flags before touching disk', () => {
+    expect(formatKeysHelp()).toContain('AGENT_EVM_KEY_<DOMAIN>')
+    expect(parseKeysArgs(['--help'])).toMatchObject({ help: true, outdir: '' })
+    expect(parseKeysArgs(['--no-xmtp', '--domains', 'music,stepmania', '/data/keys'])).toEqual({
+      skipXmtp: true,
+      domains: ['music', 'stepmania'],
+      outdir: '/data/keys',
+      help: false,
+    })
+    expect(() => parseKeysArgs(['--bogus'])).toThrow(/Unknown option "--bogus"/)
+    expect(() => parseKeysArgs(['--domains'])).toThrow(/requires a comma-separated list/)
+  })
+
+  it('parses haven-fund CLI flags cleanly and surfaces actionable diagnostics', () => {
+    expect(formatHavenFundHelp()).toContain('haven-fund disperse')
+    expect(parseHavenFundArgs(['--help'])).toMatchObject({ help: true })
+    expect(parseHavenFundArgs(['help'])).toMatchObject({ help: true })
+    expect(parseHavenFundArgs(['disperse', '--chain=filecoin-calibration', '--dry-run', '--reserve-gas', '0.05'])).toMatchObject({
+      cmd: 'disperse',
+      chainFilter: 'filecoin-calibration',
+      dryRun: true,
+      reserveGas: '0.05',
+      help: false,
+    })
+    expect(() => parseHavenFundArgs(['status', '--chain'])).toThrow(/requires a value/)
+    expect(() => parseHavenFundArgs(['status', '--unknown'])).toThrow(/Unknown option/)
+    expect(() => loadFleetDirectory(join(makeTempDir(), 'missing'))).toThrow(/Fix:/)
+    expect(() => parseUnitsDecimal('abc')).toThrow(/Invalid decimal quantity/)
   })
 })

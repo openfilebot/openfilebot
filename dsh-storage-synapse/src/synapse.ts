@@ -251,7 +251,10 @@ export function formatFixed18(raw: bigint, maxDecimals = 6): string {
 export function parseFixed18(value: string, fieldName = 'amount'): bigint {
   const trimmed = value.trim()
   if (!/^\d+(?:\.\d{1,18})?$/.test(trimmed)) {
-    throw new Error(`dsh-storage-synapse: invalid ${fieldName} ${JSON.stringify(value)} — expected a non-negative decimal USDFC string (up to 18 decimals, e.g. "2.62")`)
+    throw new SynapseError(
+      `dsh-storage-synapse: invalid ${fieldName} ${JSON.stringify(value)} — expected a non-negative decimal USDFC string (up to 18 decimals, e.g. "2.62")`,
+      { code: 'SYNAPSE_INVALID_REQUEST', permanent: true },
+    )
   }
   const [wholePart, fracPart = ''] = trimmed.split('.')
   const whole = BigInt(wholePart || '0')
@@ -606,16 +609,28 @@ export class FilecoinBackend {
    */
   async fund(req: FundRequest = {}): Promise<FundResult> {
     if (req.targetDepositUsdfc !== undefined && req.targetRunwayDays !== undefined) {
-      throw new Error('dsh-storage-synapse: specify either targetDepositUsdfc or targetRunwayDays, not both')
+      throw new SynapseError(
+        'dsh-storage-synapse: specify either targetDepositUsdfc or targetRunwayDays, not both — pass targetDepositUsdfc for an exact Filecoin Pay deposit floor, or targetRunwayDays (optionally with path/fileSizeBytes) for runway-based funding',
+        { code: 'SYNAPSE_INVALID_REQUEST', permanent: true },
+      )
     }
     if (req.setup && (req.targetDepositUsdfc !== undefined || req.targetRunwayDays !== undefined)) {
-      throw new Error('dsh-storage-synapse: setup cannot be combined with targetDepositUsdfc or targetRunwayDays')
+      throw new SynapseError(
+        'dsh-storage-synapse: setup cannot be combined with targetDepositUsdfc or targetRunwayDays — omit targets (or pass setup: true alone) for first-time setup, or pass a specific target without setup',
+        { code: 'SYNAPSE_INVALID_REQUEST', permanent: true },
+      )
     }
     if (req.targetRunwayDays !== undefined && (!Number.isFinite(req.targetRunwayDays) || req.targetRunwayDays < 0)) {
-      throw new Error(`dsh-storage-synapse: targetRunwayDays must be a non-negative number, got ${req.targetRunwayDays}`)
+      throw new SynapseError(
+        `dsh-storage-synapse: targetRunwayDays must be a non-negative number, got ${req.targetRunwayDays} — pass a day count >= 0 (e.g. 30)`,
+        { code: 'SYNAPSE_INVALID_REQUEST', permanent: true },
+      )
     }
     if (req.fileSizeBytes !== undefined && (!Number.isFinite(req.fileSizeBytes) || req.fileSizeBytes < 0)) {
-      throw new Error(`dsh-storage-synapse: fileSizeBytes must be a non-negative number, got ${req.fileSizeBytes}`)
+      throw new SynapseError(
+        `dsh-storage-synapse: fileSizeBytes must be a non-negative number, got ${req.fileSizeBytes} — pass a byte count >= 0 or a local file path`,
+        { code: 'SYNAPSE_INVALID_REQUEST', permanent: true },
+      )
     }
     const maxDepositCap = req.maxDepositUsdfc !== undefined ? parseFixed18(req.maxDepositUsdfc, 'maxDepositUsdfc') : undefined
 
@@ -682,7 +697,9 @@ export class FilecoinBackend {
 
     if (!needsDeposit && !needsApproval) {
       const currentSnap = await this.paymentStatus(
-        req.fileSizeBytes !== undefined ? { fileSizeBytes: req.fileSizeBytes, targetRunwayDays: req.targetRunwayDays } : undefined,
+        req.fileSizeBytes !== undefined
+          ? { fileSizeBytes: req.fileSizeBytes, ...(req.targetRunwayDays !== undefined ? { targetRunwayDays: req.targetRunwayDays } : {}) }
+          : undefined,
       )
       return {
         adjusted: false,
@@ -698,28 +715,31 @@ export class FilecoinBackend {
     const gasCheck = payments.validateGasRequirement(status.filBalance, isCalibnet)
     if (!gasCheck.isValid) {
       const help = gasCheck.helpMessage ? ` ${gasCheck.helpMessage}` : ''
-      throw new Error(
+      throw new SynapseError(
         `dsh-storage-synapse: cannot fund Filecoin Pay on ${chain} for ${status.address} — ${gasCheck.errorMessage}.${help}`,
+        { code: 'SYNAPSE_PAYMENT', permanent: true },
       )
     }
 
     if (needsDeposit) {
       if (maxDepositCap !== undefined && delta > maxDepositCap) {
-        throw new Error(
+        throw new SynapseError(
           `dsh-storage-synapse: required Filecoin Pay deposit (${formatFixed18(delta)} USDFC) exceeds `
           + `configured cap (${formatFixed18(maxDepositCap)} USDFC) for ${status.address} on ${chain}. `
           + `Wallet holds ${formatFixed18(status.walletUsdfcBalance)} USDFC; call synapse_fund with an explicit `
           + `maxDepositUsdfc or targetDepositUsdfc to authorize a larger deposit.`,
+          { code: 'SYNAPSE_PAYMENT', permanent: true },
         )
       }
       if (status.walletUsdfcBalance < delta) {
         const shortfall = delta - status.walletUsdfcBalance
         const help = payments.getUsdfcAcquisitionHelpMessage(isCalibnet)
-        throw new Error(
+        throw new SynapseError(
           `dsh-storage-synapse: insufficient USDFC in wallet ${status.address} on ${chain} to fund Filecoin Pay — `
           + `need ${formatFixed18(delta)} USDFC deposit, wallet holds ${formatFixed18(status.walletUsdfcBalance)} USDFC `
           + `(Filecoin Pay deposited: ${formatFixed18(status.filecoinPayBalance)} USDFC; shortfall: ${formatFixed18(shortfall)} USDFC; `
           + `native FIL gas cannot substitute for USDFC). Fund the wallet with USDFC first. ${help}`,
+          { code: 'SYNAPSE_PAYMENT', permanent: true },
         )
       }
     }
@@ -760,7 +780,9 @@ export class FilecoinBackend {
 
     // Read back fresh on-chain state after commit as authoritative evidence.
     const postStatus = await this.paymentStatus(
-      req.fileSizeBytes !== undefined ? { fileSizeBytes: req.fileSizeBytes, targetRunwayDays: req.targetRunwayDays } : undefined,
+      req.fileSizeBytes !== undefined
+        ? { fileSizeBytes: req.fileSizeBytes, ...(req.targetRunwayDays !== undefined ? { targetRunwayDays: req.targetRunwayDays } : {}) }
+        : undefined,
     )
     const result: FundResult = {
       adjusted: needsDeposit || allowancesUpdated,
@@ -827,6 +849,7 @@ export class FilecoinBackend {
     })
     if (currentAllowance < amount) {
       const approveHash = await walletClient.writeContract({
+        chain,
         address: usdfcAddress,
         abi: ERC20_APPROVE_ABI,
         functionName: 'approve',
@@ -837,6 +860,7 @@ export class FilecoinBackend {
     }
 
     const depositHash = await walletClient.writeContract({
+      chain,
       address: filecoinPayAddress,
       abi: FILECOIN_PAY_DEPOSIT_ABI,
       functionName: 'deposit',
@@ -1134,7 +1158,10 @@ export class FilecoinBackend {
   async retrieve(cid: Cid, signal?: AbortSignal): Promise<Uint8Array> {
     const synapse: any = await this.ensureSynapse()
     if (typeof synapse.download !== 'function') {
-      throw new Error(`dsh-storage-synapse: retrieve(${cid}) not yet wired for filecoin backend without synapse.download`)
+      throw new SynapseError(
+        `dsh-storage-synapse: retrieve(${cid}) not yet wired for filecoin backend without synapse.download — check rpcUrl and Filecoin SDK configuration`,
+        { code: 'SYNAPSE_NOT_CONFIGURED', permanent: true },
+      )
     }
     const download = async (id: string): Promise<Uint8Array> => await synapse.download(id, { signal } as any)
     const fbl = await import('./fbl.ts')

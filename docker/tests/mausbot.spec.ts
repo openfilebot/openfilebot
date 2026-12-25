@@ -11,6 +11,8 @@ import {
   HAVEN_AGENT_TOOL_DENY,
   buildChiefOfStaffIntro,
   buildChiefOfStaffSoul,
+  formatBotFocusHelp,
+  inspectFleetPlan,
   loadFleetPlaybooks,
   loadPlaybook,
   parsePlaybook,
@@ -30,7 +32,15 @@ import {
   shellQuote,
   writeModelEnv,
 } from '../mausbot/seed-openmausbot-core.mjs'
-import { evaluateModelCheck } from '../mausbot/flight-check.mjs'
+import {
+  evaluateIndexersCheck,
+  evaluateModelCheck,
+  evaluateWalletsCheck,
+  formatFlightCheckHelp,
+  formatFlightCheckMarkdown,
+  formatFlightCheckText,
+  parseFlightCheckArgs,
+} from '../mausbot/flight-check.mjs'
 import {
   DEFAULT_OFM_MODEL_ID,
   DEFAULT_OFM_PORT,
@@ -360,7 +370,7 @@ describe('harold playbook', () => {
 
   it('ships bot.md whose referenced avatar and skills all exist', () => {
     const botMd = readFileSync(new URL('bot.md', pb), 'utf8')
-    expect(botMd).toMatch(/^---\nbotmrr: 2\nname: Harold\n/)
+    expect(botMd).toMatch(/^---\r?\nbotmrr: 2\r?\nname: Harold\r?\n/)
     expect(botMd).toContain('avatar: avatars/harold-main.webp')
     for (const skill of ['release-gating', 'chaptering', 'acquisition', 'wallet-ops']) {
       expect(botMd).toContain(`- ${skill}`)
@@ -709,5 +719,68 @@ describe('optional Our Free Model (OFM) loopback gateway integration', () => {
       expect(sup).toContain('[program:ofm]')
       expect(sup).toContain('node /opt/agent/ofm-launcher.mjs --serve')
     }
+  })
+})
+
+describe('operator CLI ergonomics (flight-check, bot-focus, ofm-launcher, root scripts)', () => {
+  it('reads treasuryAddress from keys.mjs fleet-wallets.json and formats Flight Check help/text cleanly', () => {
+    expect(formatFlightCheckHelp()).toContain('--text')
+    expect(formatFlightCheckHelp()).toContain('--strict')
+    expect(parseFlightCheckArgs(['--text', '--strict'])).toEqual({ format: 'text', strict: true, help: false })
+    expect(parseFlightCheckArgs(['-h'])).toMatchObject({ help: true })
+    expect(() => parseFlightCheckArgs(['--nope'])).toThrow(/Unknown option/)
+
+    const wallets = evaluateWalletsCheck({
+      fleetWallets: {
+        version: 1,
+        treasuryAddress: '0x1111111111111111111111111111111111111111',
+        domains: { music: { address: '0x2222222222222222222222222222222222222222', source: 'hd' } },
+      },
+    })
+    expect(wallets.status).toBe('ok')
+    expect(wallets.treasury).toBe('0x1111111111111111111111111111111111111111')
+    expect(wallets.summary).toContain('0x1111111111111111111111111111111111111111')
+
+    const idxAuth = evaluateIndexersCheck({ indexers: [], prowlarrError: 'HTTP 401', setupLog: '' })
+    expect(idxAuth.status).toBe('error')
+    expect(idxAuth.nextAction).toContain('/data/prowlarr/config.xml')
+
+    const report = {
+      generatedAt: '2026-12-25T00:00:00.000Z',
+      overall: 'warn',
+      checks: {
+        model: { status: 'ok', summary: 'Model ready.' },
+        indexers: idxAuth,
+        wallets,
+        pairing: { status: 'warn', summary: 'Loopback only.', nextAction: 'Set OMB_PUBLIC_URL.' },
+      },
+    }
+    expect(formatFlightCheckText(report)).toContain('[OK   ] Model')
+    expect(formatFlightCheckText(report)).toContain('Next:')
+    expect(formatFlightCheckMarkdown(report)).toContain('### OpenFileBot Flight Check')
+  })
+
+  it('exposes side-effect-free bot-focus --help and dry-run fleet plan inspection', () => {
+    expect(formatBotFocusHelp()).toContain('--dry-run')
+    expect(formatBotFocusHelp()).toContain('OMB_BOT_FOCUS_OFF=1')
+    const plan = inspectFleetPlan({ HAVEN_DOMAINS: 'music,stepmania', MODEL_ENV_FILE: join(makeTempDir(), 'absent.env') })
+    expect(plan.bots.map(b => b.domainId)).toEqual(['music', 'stepmania'])
+    expect(plan.bots.every(b => b.hasAvatar && b.skills.length >= 3)).toBe(true)
+  })
+
+  it('ships LF-normalized root operator scripts with --help and unknown-flag diagnostics', () => {
+    for (const rel of ['../../quickstart.sh', '../../show-convos-qr.sh', '../../show-xmtp-qr.sh']) {
+      const text = readFileSync(new URL(rel, import.meta.url), 'utf8')
+      expect(text).not.toContain('\r\n')
+      expect(text).toContain('--help')
+      expect(text).toContain('unknown option')
+    }
+    const xmtpQr = readFileSync(new URL('../../show-xmtp-qr.sh', import.meta.url), 'utf8')
+    expect(xmtpQr).toContain('--url-only')
+    expect(xmtpQr).toContain('--address')
+    expect(xmtpQr).toContain('invalid ADDRESS')
+    const convosQr = readFileSync(new URL('../../show-convos-qr.sh', import.meta.url), 'utf8')
+    expect(convosQr).toContain('--url-only')
+    expect(convosQr).toContain('--convo-id')
   })
 })

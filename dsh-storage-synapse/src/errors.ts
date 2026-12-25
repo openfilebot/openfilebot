@@ -94,7 +94,39 @@ function collectErrorText(error: unknown, depth = 0): string {
  * - payment/lockup shortfalls → permanent until funded.
  */
 export function classifySynapseError(error: unknown): SynapseErrorClass {
+  const errCode = typeof error === 'object' && error !== null
+    ? (error as NodeJS.ErrnoException).code
+    : undefined
   const text = collectErrorText(error).toLowerCase()
+  if (
+    text.includes('ctx.wallet not mounted')
+    || text.includes('ctx.wallet lacks signdigest')
+    || text.includes('rpcurl required')
+    || text.includes('lacks download()')
+    || text.includes('not yet wired for filecoin backend')
+  ) {
+    return { code: 'SYNAPSE_NOT_CONFIGURED', permanent: true }
+  }
+  if (
+    errCode === 'ENOENT'
+    || text.includes('enoent:')
+    || text.includes('no such file or directory')
+    || text.includes('local file not found')
+    || text.includes('unknown pin id')
+  ) {
+    return { code: 'SYNAPSE_NOT_FOUND', permanent: true }
+  }
+  if (
+    text.includes('provide exactly one')
+    || text.includes('provide at most one')
+    || text.includes('specify either targetdepositusdfc or targetrunwaydays')
+    || text.includes('setup cannot be combined with')
+    || text.includes('must be a non-negative')
+    || text.includes('expected a non-negative decimal usdfc')
+    || text.includes('is a directory, not a file')
+  ) {
+    return { code: 'SYNAPSE_INVALID_REQUEST', permanent: true }
+  }
   if (text.includes('no endorsed provider available')) {
     return { code: 'SYNAPSE_PROVIDER_SELECTION', permanent: false, retryAfterMs: 1_000 }
   }
@@ -102,6 +134,9 @@ export function classifySynapseError(error: unknown): SynapseErrorClass {
     text.includes('insufficientlockupfunds')
     || text.includes('insufficient usdfc')
     || text.includes('insufficient lockup')
+    || text.includes('insufficient fil for gas')
+    || text.includes('autofund is disabled')
+    || text.includes('exceeds configured cap')
   ) {
     return { code: 'SYNAPSE_PAYMENT', permanent: true }
   }

@@ -16,10 +16,9 @@
  * or in a model-visible result.
  */
 import { createHash, randomBytes } from 'node:crypto'
-import { createReadStream } from 'node:fs'
 import { chmod, mkdir, open, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
-import { dirname, join } from 'node:path'
+import { dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 export const VIEW_URI = 'ui://haven-player/player.html'
@@ -32,29 +31,85 @@ const MOODS = new Set(['noir', 'warm', 'neon', 'pastel', 'brutalist', 'cinema', 
 const FONTS = new Set(['serif', 'sans', 'mono', 'display'])
 const LAYOUTS = new Set(['cinema', 'album', 'episode-list'])
 const BACKDROPS = new Set(['artwork-blur', 'gradient', 'solid'])
+const ART_MIME = Object.freeze({
+  '.webp': 'image/webp',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.avif': 'image/avif',
+})
 const TOKEN_TTL_MS = 2 * 60 * 60_000
 const MAX_BODY_BYTES = 1024 * 1024
 
+export function formatPlayerHelp() {
+  return [
+    'haven-player — loopback MCP Apps & media server for the Haven Player card (see GOLDEN.md)',
+    '',
+    'Usage:',
+    '  node server.mjs [--help]',
+    '',
+    'Environment variables:',
+    '  PLAYER_PORT         Loopback HTTP port on 127.0.0.1 (default: 18711)',
+    '  PLAYER_RELEASE_DIR  Directory storing 0600 releases.json registry (default: ./releases)',
+    '  HAVEN_DAPP_URL      Public Haven watch origin for share links (default: https://haven.pinme.dev)',
+    '',
+    'Endpoints (127.0.0.1 only):',
+    '  POST /mcp               MCP JSON-RPC (tools/list, tools/call, resources/list, resources/read)',
+    '  GET|HEAD /media/:token  Local plaintext stream with Range 206 (404 if file moved/changed)',
+    '  GET|HEAD /art/:token    Release cover artwork with Range 206',
+    '  GET /healthz            Health check JSON ({ ok, releases })',
+    '',
+    'Custody invariant: KEK bytes are resolved by keyRef from the 0600 sidecar only for the',
+    'app-only player_release tool and never appear in HTML, tool arguments, or model-visible output.',
+  ].join('\n')
+}
+
+export function inferArtworkMime(filePath) {
+  const ext = extname(String(filePath || '')).toLowerCase()
+  return ART_MIME[ext] ?? 'application/octet-stream'
+}
+
 export function validateTheme(input) {
   if (input === undefined || input === null) return undefined
-  if (typeof input !== 'object' || Array.isArray(input)) throw new Error('theme must be an object')
+  if (typeof input !== 'object' || Array.isArray(input)) throw new Error('theme must be an object (optional keys: mood, accent, bg, fg, font, layout, backdrop, tagline)')
   const theme = {}
-  if (input.mood !== undefined) { if (!MOODS.has(input.mood)) throw new Error(`theme.mood must be one of ${[...MOODS].join(', ')}`); theme.mood = input.mood }
-  for (const key of ['accent', 'bg', 'fg']) {
-    if (input[key] !== undefined) { if (typeof input[key] !== 'string' || !COLOR_RE.test(input[key])) throw new Error(`theme.${key} must be #rrggbb`); theme[key] = input[key] }
+  if (input.mood !== undefined) {
+    if (!MOODS.has(input.mood)) throw new Error(`theme.mood must be one of ${[...MOODS].join(', ')}`)
+    theme.mood = input.mood
   }
-  if (input.font !== undefined) { if (!FONTS.has(input.font)) throw new Error('theme.font is not an allowed font'); theme.font = input.font }
-  if (input.layout !== undefined) { if (!LAYOUTS.has(input.layout)) throw new Error('theme.layout is not an allowed layout'); theme.layout = input.layout }
-  if (input.backdrop !== undefined) { if (!BACKDROPS.has(input.backdrop)) throw new Error('theme.backdrop is not an allowed backdrop'); theme.backdrop = input.backdrop }
-  if (input.tagline !== undefined) { if (typeof input.tagline !== 'string') throw new Error('theme.tagline must be a string'); theme.tagline = input.tagline.slice(0, 120) }
+  for (const key of ['accent', 'bg', 'fg']) {
+    if (input[key] !== undefined) {
+      if (typeof input[key] !== 'string' || !COLOR_RE.test(input[key])) throw new Error(`theme.${key} must be #rrggbb (e.g. #e63946)`)
+      theme[key] = input[key]
+    }
+  }
+  if (input.font !== undefined) {
+    if (!FONTS.has(input.font)) throw new Error(`theme.font must be one of ${[...FONTS].join(', ')}`)
+    theme.font = input.font
+  }
+  if (input.layout !== undefined) {
+    if (!LAYOUTS.has(input.layout)) throw new Error(`theme.layout must be one of ${[...LAYOUTS].join(', ')}`)
+    theme.layout = input.layout
+  }
+  if (input.backdrop !== undefined) {
+    if (!BACKDROPS.has(input.backdrop)) throw new Error(`theme.backdrop must be one of ${[...BACKDROPS].join(', ')}`)
+    theme.backdrop = input.backdrop
+  }
+  if (input.tagline !== undefined) {
+    if (typeof input.tagline !== 'string') throw new Error('theme.tagline must be a string (up to 120 chars)')
+    theme.tagline = input.tagline.slice(0, 120)
+  }
   return theme
 }
 
 export function validateChapters(input) {
   if (input === undefined) return undefined
   if (!Array.isArray(input) || input.length > 200) throw new Error('chapters must be an array of at most 200 entries')
-  return input.map((ch) => {
-    if (!ch || typeof ch.title !== 'string' || typeof ch.startS !== 'number' || !(ch.startS >= 0)) throw new Error('each chapter needs {title, startS >= 0}')
+  return input.map((ch, idx) => {
+    if (!ch || typeof ch.title !== 'string' || !ch.title.trim() || typeof ch.startS !== 'number' || !Number.isFinite(ch.startS) || !(ch.startS >= 0)) {
+      throw new Error(`chapters[${idx}] needs { title (non-empty string), startS (number >= 0) }`)
+    }
     return { title: ch.title.slice(0, 120), startS: ch.startS }
   })
 }
@@ -84,7 +139,15 @@ export function parseRange(header, size) {
   const m = /^bytes=(\d*)-(\d*)$/.exec(String(header).trim())
   if (!m) return 'invalid'
   let start; let end
-  if (m[1] === '') { const suffix = Number(m[2]); if (!suffix) return 'invalid'; start = Math.max(0, size - suffix); end = size - 1 } else { start = Number(m[1]); end = m[2] === '' ? size - 1 : Math.min(Number(m[2]), size - 1) }
+  if (m[1] === '') {
+    const suffix = Number(m[2])
+    if (!suffix) return 'invalid'
+    start = Math.max(0, size - suffix)
+    end = size - 1
+  } else {
+    start = Number(m[1])
+    end = m[2] === '' ? size - 1 : Math.min(Number(m[2]), size - 1)
+  }
   if (start > end || start >= size) return 'invalid'
   return { start, end }
 }
@@ -103,7 +166,7 @@ export async function createPlayerServer(opts = {}) {
     const tmp = join(releaseDir, `.releases.${Date.now()}.${Math.floor(Math.random() * 1e9)}.tmp`)
     await writeFile(tmp, `${JSON.stringify(registry, null, 2)}\n`, { mode: 0o600 })
     await rename(tmp, registryPath)
-    await chmod(registryPath, 0o600)
+    await chmod(registryPath, 0o600).catch(() => {})
   }
 
   const tokens = new Map()
@@ -122,39 +185,84 @@ export async function createPlayerServer(opts = {}) {
 
   async function resolveRelease(entityKey) {
     const record = registry.releases[entityKey]
-    if (!record) throw new Error(`no release registered for ${entityKey}`)
-    const sidecar = JSON.parse(await readFile(record.keySidecarPath, 'utf8'))
-    if (keyRefOfSidecar(sidecar) !== record.keyRef) throw new Error('keyRef mismatch: the sidecar holds a different key than the release was registered with')
+    if (!record) {
+      throw new Error(`no release registered for ${entityKey} — call player_register_release first`)
+    }
+    let sidecarRaw
+    try {
+      sidecarRaw = await readFile(record.keySidecarPath, 'utf8')
+    } catch (err) {
+      const code = err && typeof err === 'object' && 'code' in err ? err.code : 'READ_ERROR'
+      throw new Error(`key sidecar could not be read (${code}) — verify keySidecarPath from aol_seal exists and is readable, then re-register`)
+    }
+    let sidecar
+    try {
+      sidecar = JSON.parse(sidecarRaw)
+    } catch {
+      throw new Error('key sidecar is not valid JSON — re-seal or restore the 0600 sidecar from aol_seal')
+    }
+    if (!sidecar || typeof sidecar.kekB64 !== 'string' || typeof sidecar.kidB64 !== 'string') {
+      throw new Error('key sidecar is missing kekB64/kidB64 fields — verify keySidecarPath points to an aol_seal sidecar')
+    }
+    if (keyRefOfSidecar(sidecar) !== record.keyRef) {
+      throw new Error('keyRef mismatch: the sidecar holds a different key than the release was registered with — re-run player_register_release with the matching keyRef and keySidecarPath')
+    }
     return { record, sidecar }
   }
 
   const tools = [
     {
-      name: 'player_open', title: 'Open media player',
-      description: 'Open the interactive player card for a cataloged release. Pass only the Arkiv entityKey (and an optional theme); the card loads its own key by reference. Call after player_register_release.',
-      inputSchema: { type: 'object', properties: { entityKey: { type: 'string' }, title: { type: 'string' }, theme: { type: 'object' } }, required: ['entityKey'] },
+      name: 'player_open',
+      title: 'Open media player',
+      description: 'Open the interactive Haven Player card for an already-registered release. Pass only entityKey (plus optional title/theme override); returns the card surface and public share URL without ever exposing key bytes. Call player_register_release first if the release is not yet registered.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          entityKey: { type: 'string', description: 'Arkiv entity key (0x + 64 hex chars) previously registered with player_register_release.' },
+          title: { type: 'string', description: 'Optional display title override (up to 200 chars).' },
+          theme: { type: 'object', description: 'Optional theme override ({ mood, accent, bg, fg, font, layout, backdrop, tagline }).' },
+        },
+        required: ['entityKey'],
+      },
       annotations: { readOnlyHint: true },
       _meta: { ui: { resourceUri: VIEW_URI } },
     },
     {
-      name: 'player_register_release', title: 'Register a release for the player',
-      description: 'Register a sealed, pinned, cataloged release so player_open can show it. keyRef and keySidecarPath come from aol_seal; remoteUrls are the piece URLs in retrieval order (FilBeam first). For a larger-than-one-piece release, pass rootCid (the synapse_pin root CID) as well: pieceCid is then the FBL manifest piece and the view derives every leaf URL from the registered manifest-piece URLs.',
+      name: 'player_register_release',
+      title: 'Register a release for the player',
+      description: 'Register a sealed, pinned, cataloged release so player_open can play it locally or decrypt remotely. Pass entityKey, pieceCid, keyRef + keySidecarPath (from aol_seal), localPath, mime, title, and https remoteUrls (FilBeam first); include rootCid from synapse_pin for multi-piece FBL releases. Next: call player_open with entityKey.',
       inputSchema: {
         type: 'object',
         properties: {
-          entityKey: { type: 'string' }, pieceCid: { type: 'string' }, rootCid: { type: 'string' }, keyRef: { type: 'string' }, keySidecarPath: { type: 'string' },
-          localPath: { type: 'string' }, mime: { type: 'string' }, title: { type: 'string' },
-          remoteUrls: { type: 'array', items: { type: 'string' } }, artworkPath: { type: 'string' },
-          durationS: { type: 'number' }, chapters: { type: 'array' }, theme: { type: 'object' },
+          entityKey: { type: 'string', description: 'Arkiv entity key (0x + 64 hex chars).' },
+          pieceCid: { type: 'string', description: 'CommP piece CID from synapse_pin (or manifest piece CID for FBL releases).' },
+          rootCid: { type: 'string', description: 'Optional base32 root CID (b…) from synapse_pin; required for multi-piece FBL releases.' },
+          keyRef: { type: 'string', description: 'Opaque key reference (kref_ + 24 hex chars) returned by aol_seal.' },
+          keySidecarPath: { type: 'string', description: 'Absolute path to the 0600 key sidecar JSON written by aol_seal.' },
+          localPath: { type: 'string', description: 'Local plaintext media file path for fast loopback playback.' },
+          mime: { type: 'string', description: 'Media MIME type (e.g. audio/mpeg, video/mp4).' },
+          title: { type: 'string', description: 'Human-readable release title (up to 200 chars).' },
+          remoteUrls: { type: 'array', items: { type: 'string' }, description: 'Ordered https:// retrieval URLs (FilBeam first) for remote browser decryption.' },
+          artworkPath: { type: 'string', description: 'Optional local cover artwork file path (WebP/PNG/JPEG).' },
+          durationS: { type: 'number', description: 'Optional media duration in seconds.' },
+          chapters: { type: 'array', description: 'Optional chapter markers ([{ title, startS }], max 200).' },
+          theme: { type: 'object', description: 'Optional card theme ({ mood, accent, bg, fg, font, layout, backdrop, tagline }).' },
         },
         required: ['entityKey', 'pieceCid', 'keyRef', 'keySidecarPath', 'localPath', 'mime', 'title', 'remoteUrls'],
       },
       _meta: { ui: { visibility: ['model'] } },
     },
     {
-      name: 'player_release', title: 'Release data for the player view',
-      description: 'View-only: returns the release, its local media token, and the KEK resolved by reference from the key sidecar.',
-      inputSchema: { type: 'object', properties: { entityKey: { type: 'string' } }, required: ['entityKey'] },
+      name: 'player_release',
+      title: 'Release data for the player view',
+      description: 'View-only (app visibility): returns the registered release metadata, a short-lived local loopback media token, and the KEK resolved by reference from the 0600 key sidecar.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          entityKey: { type: 'string', description: 'Arkiv entity key (0x + 64 hex chars).' },
+        },
+        required: ['entityKey'],
+      },
       annotations: { readOnlyHint: true },
       _meta: { ui: { visibility: ['app'] } },
     },
@@ -162,15 +270,45 @@ export async function createPlayerServer(opts = {}) {
 
   async function callTool(name, args = {}) {
     if (name === 'player_register_release') {
-      if (!ENTITY_KEY_RE.test(args.entityKey ?? '')) throw new Error('entityKey must be 0x + 64 hex chars')
-      if (!KEY_REF_RE.test(args.keyRef ?? '')) throw new Error('keyRef must be kref_ + 24 hex chars')
-      for (const key of ['pieceCid', 'keySidecarPath', 'localPath', 'mime', 'title']) if (typeof args[key] !== 'string' || !args[key]) throw new Error(`${key} is required`)
-      if (!Array.isArray(args.remoteUrls) || args.remoteUrls.length === 0) throw new Error('remoteUrls must be a non-empty array')
-      for (const url of args.remoteUrls) { const u = new URL(url); if (u.protocol !== 'https:') throw new Error('remoteUrls must be https URLs') }
-      if (args.rootCid !== undefined && (typeof args.rootCid !== 'string' || !ROOT_CID_RE.test(args.rootCid))) throw new Error('rootCid must be a base32 (b…) CID string')
+      if (!ENTITY_KEY_RE.test(args.entityKey ?? '')) {
+        throw new Error('entityKey must be 0x + 64 hex chars (the 32-byte Arkiv entity key returned when cataloging the release)')
+      }
+      if (!KEY_REF_RE.test(args.keyRef ?? '')) {
+        throw new Error('keyRef must be kref_ + 24 hex chars (returned by aol_seal alongside keySidecarPath)')
+      }
+      for (const key of ['pieceCid', 'keySidecarPath', 'localPath', 'mime', 'title']) {
+        if (typeof args[key] !== 'string' || !args[key].trim()) {
+          throw new Error(`${key} is required (must be a non-empty string)`)
+        }
+      }
+      if (!Array.isArray(args.remoteUrls) || args.remoteUrls.length === 0) {
+        throw new Error('remoteUrls must be a non-empty array of https:// URLs (e.g. FilBeam piece URL first)')
+      }
+      for (const url of args.remoteUrls) {
+        let u
+        try { u = new URL(url) } catch {
+          throw new Error('remoteUrls must contain valid https:// URLs (found malformed URL entry)')
+        }
+        if (u.protocol !== 'https:') {
+          throw new Error(`remoteUrls must use https:// (got ${u.protocol})`)
+        }
+      }
+      if (args.rootCid !== undefined && (typeof args.rootCid !== 'string' || !ROOT_CID_RE.test(args.rootCid))) {
+        throw new Error('rootCid must be a base32 (b…) CID string from synapse_pin')
+      }
+      if (args.durationS !== undefined && (typeof args.durationS !== 'number' || !Number.isFinite(args.durationS) || args.durationS < 0)) {
+        throw new Error('durationS must be a non-negative finite number of seconds')
+      }
       const record = {
-        entityKey: args.entityKey, pieceCid: args.pieceCid, ...(args.rootCid ? { rootCid: args.rootCid } : {}), keyRef: args.keyRef, keySidecarPath: args.keySidecarPath,
-        localPath: args.localPath, mime: args.mime, title: String(args.title).slice(0, 200), remoteUrls: args.remoteUrls,
+        entityKey: args.entityKey,
+        pieceCid: args.pieceCid,
+        ...(args.rootCid ? { rootCid: args.rootCid } : {}),
+        keyRef: args.keyRef,
+        keySidecarPath: args.keySidecarPath,
+        localPath: args.localPath,
+        mime: args.mime,
+        title: String(args.title).slice(0, 200),
+        remoteUrls: args.remoteUrls,
         ...(args.artworkPath ? { artworkPath: args.artworkPath } : {}),
         ...(args.durationS !== undefined ? { durationS: args.durationS } : {}),
         ...(args.chapters !== undefined ? { chapters: validateChapters(args.chapters) } : {}),
@@ -181,13 +319,20 @@ export async function createPlayerServer(opts = {}) {
       }
       registry.releases[args.entityKey] = record
       await saveRegistry()
-      return { content: [{ type: 'text', text: `Registered ${record.title} for the player.` }] }
+      return { content: [{ type: 'text', text: `Registered "${record.title}" (${record.entityKey}) for the player. Next: call player_open with entityKey "${record.entityKey}".` }] }
     }
     if (name === 'player_open') {
-      if (!ENTITY_KEY_RE.test(args.entityKey ?? '')) throw new Error('entityKey must be 0x + 64 hex chars')
+      if (!ENTITY_KEY_RE.test(args.entityKey ?? '')) {
+        throw new Error('entityKey must be 0x + 64 hex chars (the 32-byte Arkiv entity key)')
+      }
       const record = registry.releases[args.entityKey]
-      if (!record) throw new Error(`no release registered for ${args.entityKey} — call player_register_release first`)
-      if (args.theme !== undefined) { record.theme = validateTheme(args.theme); await saveRegistry() }
+      if (!record) {
+        throw new Error(`no release registered for ${args.entityKey} — call player_register_release first`)
+      }
+      let dirty = false
+      if (args.theme !== undefined) { record.theme = validateTheme(args.theme); dirty = true }
+      if (typeof args.title === 'string' && args.title.trim()) { record.title = args.title.trim().slice(0, 200); dirty = true }
+      if (dirty) await saveRegistry()
       // No key, no structuredContent: the view loads its release itself.
       return { content: [{ type: 'text', text: `Player opened for "${record.title}". Share: ${shareUrl(args.entityKey)}` }] }
     }
@@ -201,19 +346,24 @@ export async function createPlayerServer(opts = {}) {
       return {
         content: [{ type: 'text', text: `Release ${record.title}` }],
         structuredContent: {
-          entityKey: record.entityKey, title: record.title, mime: record.mime,
-          pieceCid: record.pieceCid, ...(record.rootCid ? { rootCid: record.rootCid } : {}),
-          kekB64: sidecar.kekB64, kidB64: sidecar.kidB64,
+          entityKey: record.entityKey,
+          title: record.title,
+          mime: record.mime,
+          pieceCid: record.pieceCid,
+          ...(record.rootCid ? { rootCid: record.rootCid } : {}),
+          kekB64: sidecar.kekB64,
+          kidB64: sidecar.kidB64,
           localUrl: `${origin}/media/${localToken}`,
           ...(artToken ? { artUrl: `${origin}/art/${artToken}` } : {}),
-          remoteUrls: record.remoteUrls, shareUrl: shareUrl(record.entityKey),
+          remoteUrls: record.remoteUrls,
+          shareUrl: shareUrl(record.entityKey),
           ...(record.theme ? { theme: record.theme } : {}),
           ...(record.chapters ? { chapters: record.chapters } : {}),
           ...(record.durationS !== undefined ? { durationS: record.durationS } : {}),
         },
       }
     }
-    throw new Error(`unknown tool ${name}`)
+    throw new Error(`unknown tool "${name}" (available: player_register_release, player_open, player_release)`)
   }
 
   async function viewHtml() {
@@ -272,15 +422,23 @@ export async function createPlayerServer(opts = {}) {
     try {
       const size = now.size
       const headers = {
-        'content-type': kind === 'media' ? record.mime : 'application/octet-stream',
-        'accept-ranges': 'bytes', 'access-control-allow-origin': '*', 'cross-origin-resource-policy': 'cross-origin',
+        'content-type': kind === 'media' ? record.mime : inferArtworkMime(path),
+        'accept-ranges': 'bytes',
+        'access-control-allow-origin': '*',
+        'cross-origin-resource-policy': 'cross-origin',
+        'cache-control': 'private, no-store',
       }
       const range = parseRange(req.headers.range, size)
       if (range === 'invalid') { res.writeHead(416, { ...headers, 'content-range': `bytes */${size}` }).end(); return }
       const start = range?.start ?? 0; const end = range?.end ?? size - 1
       res.writeHead(range ? 206 : 200, { ...headers, 'content-length': String(end - start + 1), ...(range ? { 'content-range': `bytes ${start}-${end}/${size}` } : {}) })
       if (req.method === 'HEAD' || size === 0) { res.end(); return }
-      await new Promise((resolve, reject) => { const s = handle.createReadStream({ start, end }); s.on('error', reject); s.on('end', resolve); s.pipe(res) })
+      await new Promise((resolveStream, rejectStream) => {
+        const s = handle.createReadStream({ start, end })
+        s.on('error', rejectStream)
+        s.on('end', resolveStream)
+        s.pipe(res)
+      })
     } finally { await handle.close().catch(() => {}) }
   }
 
@@ -288,19 +446,29 @@ export async function createPlayerServer(opts = {}) {
     try {
       const url = new URL(req.url, 'http://127.0.0.1')
       if (req.method === 'POST' && url.pathname === '/mcp') return await handleMcp(req, res)
-      if (req.method === 'GET' && url.pathname === '/healthz') { res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true, releases: Object.keys(registry.releases).length })); return }
+      if (req.method === 'GET' && url.pathname === '/healthz') {
+        res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+          .end(JSON.stringify({ ok: true, releases: Object.keys(registry.releases).length }))
+        return
+      }
       const media = /^\/(media|art)\/([A-Za-z0-9_-]+)$/.exec(url.pathname)
       if (media && (req.method === 'GET' || req.method === 'HEAD')) return await serveFile(req, res, media[2], media[1])
       res.writeHead(404, { 'content-type': 'text/plain' }).end('Not found.')
     } catch { if (!res.headersSent) res.writeHead(500, { 'content-type': 'text/plain' }); res.end('Server error.') }
   })
   let boundPort = port
-  await new Promise((resolve) => server.listen(port, '127.0.0.1', resolve))
+  await new Promise((resolveListen) => server.listen(port, '127.0.0.1', resolveListen))
   boundPort = server.address().port
   return { server, port: boundPort, registry, shareUrl, callTool }
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+const invokedAsMain = process.argv[1] !== undefined && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))
+if (invokedAsMain) {
+  const args = process.argv.slice(2)
+  if (args.includes('--help') || args.includes('-h')) {
+    console.log(formatPlayerHelp())
+    process.exit(0)
+  }
   const { port } = await createPlayerServer()
   console.log(`haven-player listening on http://127.0.0.1:${port}`)
 }

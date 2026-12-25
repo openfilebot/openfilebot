@@ -40,6 +40,14 @@ afterEach(() => {
 
 async function harness(opts?: {
   liveBalances?: boolean
+  disablePriceOracle?: boolean
+  walletAddressError?: string
+  walletList?: Array<{ name: string; chain: string; wallet: string; keyRefConfigured?: boolean; adapterRegistered?: boolean }>
+  initialBalances?: Array<{ chain: string; token: string; amount: number; usdEstimate: number }>
+  treasuryState?: string
+  runwayDays?: number
+  dailyBurnUsd?: number
+  extraTokens?: Array<{ chain: string; token: string; address: string; decimals: number }>
   synapse?: { paymentStatus: () => Promise<unknown> }
   onUpdateBalances?: (rows: unknown[]) => void
 }) {
@@ -50,18 +58,21 @@ async function harness(opts?: {
   await ctx.plugin(ToolRuntime)
   await ctx.plugin(NativeToolRegistry)
   ctx.provide('wallet', {
-    address: async () => ADDR,
-    list: () => [{ name: 'agent', chain: 'evm', wallet: 'agent' }],
+    address: async () => {
+      if (opts?.walletAddressError !== undefined) throw new Error(opts.walletAddressError)
+      return ADDR
+    },
+    list: () => opts?.walletList ?? [{ name: 'agent', chain: 'evm', wallet: 'agent', keyRefConfigured: true, adapterRegistered: true }],
   })
-  const balances: Array<{ chain: string; token: string; amount: number; usdEstimate: number }> = [
-    { chain: 'ethereum', token: 'USDC', amount: 100_000_000, usdEstimate: 100_000_000 },
-  ]
+  const balances: Array<{ chain: string; token: string; amount: number; usdEstimate: number }> = opts?.initialBalances
+    ? [...opts.initialBalances]
+    : [{ chain: 'ethereum', token: 'USDC', amount: 100_000_000, usdEstimate: 100_000_000 }]
   ctx.provide('treasury', {
     report: () => ({
-      state: 'funded',
+      state: opts?.treasuryState ?? 'funded',
       totalValueUsd: balances.reduce((s, b) => s + b.usdEstimate, 0),
-      dailyBurnUsd: 0,
-      runwayDays: 365,
+      dailyBurnUsd: opts?.dailyBurnUsd ?? 0,
+      runwayDays: opts?.runwayDays ?? 365,
       balances,
       recentExpenses: [],
     }),
@@ -77,6 +88,7 @@ async function harness(opts?: {
   await ctx.plugin(walletTools, {
     wallet: 'agent',
     liveBalances: opts?.liveBalances ?? false,
+    disablePriceOracle: opts?.disablePriceOracle ?? false,
     chains: [
       {
         chain: 'filecoin-calibration',
@@ -94,6 +106,7 @@ async function harness(opts?: {
         address: '0xb3042734b608a1B16e9e86B374A3f3e389B4cDf0',
         decimals: 18,
       },
+      ...(opts?.extraTokens ?? []),
     ],
   })
   let calls = 0
@@ -216,5 +229,87 @@ describe('wallet-tools through the executor', () => {
     const text = (res.content[0] as { text: string }).text
     expect(text).toContain('USDFC 30')
     expect(text).toContain('filecoin-pay [contract, unavailable]: calibnet RPC 502')
+  })
+
+  it('returns actionable unconfigured-wallet guidance from wallet_info without crashing', async () => {
+    const { execute } = await harness({
+      walletAddressError: 'wallet "agent" is not configured (configured: none)',
+      walletList: [],
+      initialBalances: [],
+      runwayDays: 9999,
+      dailyBurnUsd: 0,
+    })
+    const res = await execute('wallet_info', {})
+    expect(res.isError).toBe(false)
+    const text = (res.content[0] as { text: string }).text
+    expect(text).toContain('Wallet "agent" is unavailable')
+    expect(text).toContain('none configured')
+    expect(text).toContain('wallets.agent')
+    expect(text).toContain('unsynced ledger')
+    expect(text).toContain('unlimited (no active burn)')
+  })
+
+  it('surfaces treasury policy posture in critical/depleted states and lists known chains on bad filter', async () => {
+    const { execute } = await harness({
+      treasuryState: 'critical',
+      runwayDays: 4,
+      dailyBurnUsd: 1_000_000,
+    })
+    const info = await execute('wallet_info', {})
+    const infoText = (info.content[0] as { text: string }).text
+    expect(infoText).toContain('SURVIVAL MODE')
+    expect(infoText).toContain('filecoin-calibration (tFIL, USDFC)')
+
+    const filtered = await execute('get_balances', { chain: 'nope' })
+    const filteredText = (filtered.content[0] as { text: string }).text
+    expect(filteredText).toContain('Known configured chains: filecoin-calibration')
+  })
+
+  it('respects configured ERC-20 decimals, dust formatting, and disablePriceOracle:true', async () => {
+    const fetchUrls: string[] = []
+    // 1 wei native dust (<0.000001 tFIL), 15.5 USDT (6 decimals -> 15_500_000), 0 USDFC
+    const dustHex = '0x1'
+    const usdtHex = '0x' + (15_500_000n).toString(16)
+    const usdtAddr = '0x3333333333333333333333333333333333333333'
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input)
+      fetchUrls.push(url)
+      const body = JSON.parse(String(init?.body ?? '{}')) as { method: string; params?: Array<{ to?: string }> }
+      if (body.method === 'eth_getBalance') {
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: dustHex }), { status: 200 })
+      }
+      const to = body.params?.[0]?.to?.toLowerCase()
+      const result = to === usdtAddr.toLowerCase() ? usdtHex : '0x0'
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result }), { status: 200 })
+    })
+
+    const { execute } = await harness({
+      liveBalances: true,
+      disablePriceOracle: true,
+      extraTokens: [{ chain: 'filecoin-calibration', token: 'USDT', address: usdtAddr, decimals: 6 }],
+    })
+    const res = await execute('get_balances', { live: true })
+    expect(res.isError).toBe(false)
+    const text = (res.content[0] as { text: string }).text
+    expect(text).toContain('tFIL <0.000001')
+    expect(text).toContain('USDT 15.5')
+    expect(text).toContain('prices: fallback-static')
+    // Coingecko must never be called when disablePriceOracle: true
+    expect(fetchUrls.some(u => u.includes('coingecko'))).toBe(false)
+  })
+
+  it('registers wallet_info and get_balances with progressive-disclosure descriptions and read cards', async () => {
+    const { ctx } = await harness()
+    const walletInfo = ctx.tools.get('wallet_info')
+    const getBalances = ctx.tools.get('get_balances')
+    expect(walletInfo?.description).toContain('Next:')
+    expect(walletInfo?.description).toContain('Returns')
+    expect(walletInfo?.presentCall?.({})).toMatchObject({ title: 'Wallet info', kind: 'read' })
+    expect(getBalances?.description).toContain('Next:')
+    expect(getBalances?.description).toContain('Returns')
+    expect(getBalances?.presentCall?.({ live: true, chain: 'filecoin-calibration' })).toMatchObject({
+      title: 'Live balances (filecoin-calibration)',
+      kind: 'read',
+    })
   })
 })

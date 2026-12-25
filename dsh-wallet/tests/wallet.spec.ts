@@ -306,3 +306,27 @@ describe('withLock serializes per wallet', () => {
     expect(ran).toBe(false)
   })
 })
+
+describe('actionable recovery diagnostics', () => {
+  it('tells callers how to configure a wallet when none exist or when another name is configured', async () => {
+    const empty = await harness({ wallets: {} })
+    await expect(empty.ctx.wallet.address('agent'))
+      .rejects.toThrow(/configured: none.*wallets\.agent.*cordis\.patch\.yml/)
+
+    const populated = await harness({ seed: { HAVEN_WALLET_PASSPHRASE: 'pw' } })
+    await expect(populated.ctx.wallet.address('other'))
+      .rejects.toThrow(/configured: treasury.*pass one of the configured wallet names/)
+  })
+
+  it('points missing signDigest support to dsh-wallet-ethereum provider: "raw"', async () => {
+    const { ctx } = await harness({ seed: { HAVEN_WALLET_PASSPHRASE: 'pw' } })
+    await expect(ctx.wallet.signDigest('treasury', `0x${'11'.repeat(32)}`))
+      .rejects.toThrow(/provider: "raw"/)
+  })
+
+  it('names the exact missing keyRef credential and config path on credential-unconfigured', async () => {
+    const { ctx } = await harness({ seed: {} })
+    await expect(ctx.wallet.signMessage('treasury', 'hi'))
+      .rejects.toThrow(/set HAVEN_WALLET_PASSPHRASE.*wallets\.treasury\.keyRef/)
+  })
+})
