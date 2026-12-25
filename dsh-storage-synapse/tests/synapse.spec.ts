@@ -207,7 +207,7 @@ describe('gated filecoin requests (OWS wallet seam)', () => {
     expect(validated.autoFund).toBe(true)
     expect(validated.maxAutoFundUsdfc).toBe('10')
     expect(validated.autoFundRunwayDays).toBe(30)
-    expect(validated.watcherPollMs).toBe(10_000)
+    expect(validated.watcherPollMs).toBe(60_000)
     expect(validated.defaultWaitMs).toBe(30_000)
     expect(validated.maxWaitMs).toBe(300_000)
     expect((validated as any).privateKey).toBeUndefined()
@@ -632,6 +632,8 @@ describe('provider selection: no default exclusions, one loud fallback', () => {
 
   /** Backend with mocked filecoin-pin: CAR packing runs for real, selection from the mock. */
   async function backendHarness(opts: { excludeProviderIds?: bigint[]; providerIds?: bigint[]; pieceLedgerPath?: string }) {
+    // Production spacing is 5s (rides out Filecoin false negatives); tests zero it.
+    storageSynapse.internals.checkRetryMs = 0
     const dir = await mkdtemp(join(tmpdir(), 'dsh-synapse-be-'))
     pinMocks.createPublicClient.mockReturnValue({})
     pinMocks.httpTransport.mockReturnValue({})

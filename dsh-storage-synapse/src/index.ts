@@ -94,7 +94,7 @@ export type { SynapseFundedEvent, SynapsePinnedEvent } from './types.ts'
  */
 export const internals = {
   checkRetries: 3,
-  checkRetryMs: 500,
+  checkRetryMs: 5_000,
   /** First delay between liveness probes on the pin store path (doubles up to the cap). */
   probeRetryMs: 1_000,
   /** Cap on the probe backoff interval. */
@@ -179,7 +179,7 @@ export interface Config {
    * memory-only otherwise.
    */
   pinStorePath?: string
-  /** Completion-watcher scan interval in ms; the watcher wakes owning sessions on terminal pins. `0` disables push (pull still works). Default `10000`. */
+  /** Completion-watcher scan interval in ms; the watcher wakes owning sessions on terminal pins. `0` disables push (pull still works). Default `60000` (each sweep probes live network endpoints, so 10s was too chatty). */
   watcherPollMs?: number
   /** Default inline wait budget for `synapse_pin` in ms (default `30000`). */
   defaultWaitMs?: number
@@ -201,7 +201,7 @@ export const Config: z<Config> = z.object({
   maxAutoFundUsdfc: z.string().default(DEFAULT_MAX_AUTO_FUND_USDFC),
   autoFundRunwayDays: z.number().step(1).min(0).default(DEFAULT_AUTO_FUND_RUNWAY_DAYS),
   pinStorePath: z.string(),
-  watcherPollMs: z.number().step(1).min(0).default(10_000),
+  watcherPollMs: z.number().step(1).min(0).default(60_000),
   defaultWaitMs: z.number().step(1).min(0).default(30_000),
   maxWaitMs: z.number().step(1).min(0).default(300_000),
 })
@@ -1171,7 +1171,7 @@ export function apply(ctx: Context, config: Config): void {
   // verifies. The read-back hooks register lazily from the runtime's write
   // paths (mount-order-proof); this effect only retires them — and the
   // watcher — on disposal.
-  const watcher = startPinWatcher(ctx, synapse, { watcherPollMs: (config as any).watcherPollMs ?? 10_000 })
+  const watcher = startPinWatcher(ctx, synapse, { watcherPollMs: (config as any).watcherPollMs ?? 60_000 })
   ctx.effect(() => () => {
     watcher?.stop()
     synapse.unhook()

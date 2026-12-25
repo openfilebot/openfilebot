@@ -274,7 +274,7 @@ export const RECENT_TERMINAL_WINDOW_MS = 6 * 60 * 60 * 1000
 
 /** Options for {@link PendingPinWatcher}. */
 export interface PendingPinWatcherOptions {
-  /** Scan interval in ms. Defaults to 10_000. */
+  /** Scan interval in ms. Defaults to 60_000. */
   pollMs?: number
   /** Resume window: how far back a re-created session still gets its completed pins (ms). Defaults to 6h. */
   recentWindowMs?: number
@@ -319,7 +319,7 @@ export class PendingPinWatcher {
     private readonly wake: WakeAgent,
     options: PendingPinWatcherOptions = {},
   ) {
-    this.pollMs = options.pollMs ?? 10_000
+    this.pollMs = options.pollMs ?? 60_000
     this.recentWindowMs = options.recentWindowMs ?? RECENT_TERMINAL_WINDOW_MS
     this.dedupMs = options.dedupMs ?? 24 * 60 * 60 * 1000
     this.nowFn = options.now ?? Date.now
