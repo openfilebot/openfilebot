@@ -1077,7 +1077,8 @@ function renderStatus(value: PinStatus | TrackedPinStatus): { type: 'text'; text
       return [{ type: 'text', text: `${value.cid || tracked.id}: failed (${tracked.error ?? 'unknown error'}) — poll synapse_pin_status with id "${tracked.id}" or re-submit.` }]
     }
     const where = value.cid !== '' ? value.cid : tracked.id
-    return [{ type: 'text', text: `${where}: ${tracked.state} — stored but not yet confirmed live (id ${tracked.id}). Do not poll in a loop and do not resubmit blindly: the host wakes this session when the pin verifies. Poll synapse_pin_status with this id for an on-demand check, or call synapse_list_pins to rediscover pending pins if you lost the id.` }]
+    return [{ type: 'text', text: `${where}: ${tracked.state} (id ${tracked.id}). Do not call synapse_pin_status in a loop; the host will wake this session when the pin verifies. Use synapse_pin_status only when you need an on-demand check.`
+      + `\nIf this id is lost (compaction or long context), call synapse_list_pins to rediscover this session's pending pins without the exact id.` }]
   }
   const health = value.redundancy > 0 ? 'pinned' : 'not pinned'
   const piece = value.pieceCid !== undefined && value.pieceCid !== '' ? `, piece ${value.pieceCid}` : ''
@@ -1087,7 +1088,7 @@ function renderStatus(value: PinStatus | TrackedPinStatus): { type: 'text'; text
 /** Render the pending-pin list as model-facing text. */
 function renderPendingPins(value: {
   pending?: Array<{
-    id: string; title: string; state: string; cid?: string; error?: string
+    id: string; title: string; state: string; cid?: string; error?: string; ageMs?: number
   }>
 }): { type: 'text'; text: string }[] {
   const pending = value.pending ?? []
@@ -1097,9 +1098,10 @@ function renderPendingPins(value: {
   const lines = pending.map(pin => {
     const cid = pin.cid !== undefined ? `, cid ${pin.cid}` : ''
     const why = pin.error !== undefined ? ` — ${pin.error}` : ''
-    return `- ${pin.title} (id ${pin.id}, ${pin.state}${cid})${why}`
+    const age = pin.ageMs !== undefined ? ` — started ${pin.ageMs > 60_000 ? `${Math.round(pin.ageMs / 60_000)}m ago` : `${Math.round(pin.ageMs / 1000)}s ago`}` : ''
+    return `- ${pin.title} (id ${pin.id}, ${pin.state}${cid})${why}${age}`
   })
-  lines.push('Poll synapse_pin_status with an id for details. The host wakes this session when a pin verifies — do not poll in a loop.')
+  lines.push('Poll the one you mean with synapse_pin_status (id "<id>" above). When several are pending, pick by title — never guess. The host wakes this session when a pin verifies — do not poll in a loop.')
   return [{ type: 'text', text: lines.join('\n') }]
 }
 
@@ -1181,11 +1183,10 @@ export function apply(ctx: Context, config: Config): void {
     name: 'synapse_pin',
     description: 'Persist content on Filecoin Onchain Cloud (Warm Storage) and pin it. '
       + 'Give a local file path to upload and pin it (returns root CID and CommP pieceCid), or an existing CID to verify/renew it. File size does not matter. '
-      + 'Storage is paid in USDFC deposited in Filecoin Pay (not native FIL gas). When autoFund is enabled (default), '
-      + 'missing Warm Storage approval and deposit shortfalls are automatically funded from wallet USDFC before uploading. '
       + 'The pin is tracked durably under an id (pin_…): waitMs bounds the inline wait for live verification (default 30s); '
       + 'past the budget the call returns state pending_verification — do not poll in a loop or resubmit blindly, the host wakes '
-      + 'this session when the pin verifies. If you lose the id, call synapse_list_pins to rediscover pending pins.',
+      + 'this session when the pin verifies. If you lose the id, call synapse_list_pins to rediscover pending pins. '
+      + 'If the call fails for payment reasons, check synapse_payment_status and fund with synapse_fund.',
     parameters: {
       path: { type: 'string', description: 'Local file to upload and pin. Exactly one of path or cid.' },
       gate: { type: 'string', description: 'Optional gate token contract (0x…) gating this content; stamped as Filecoin data-set metadata (source=haven, gate=<address>) on new sets so storage joins to the Arkiv gate.' },
@@ -1341,7 +1342,8 @@ export function apply(ctx: Context, config: Config): void {
     name: 'synapse_payment_status',
     description: 'Inspect Filecoin storage payment state without spending gas: reports wallet FIL/tFIL gas, '
       + 'wallet USDFC balance, Filecoin Pay contract deposit (gross, locked, available), Warm Storage operator approval, '
-      + 'and storage runway. Pass an optional local file path or fileSizeBytes for a free dry-run upload cost estimate.',
+      + 'and storage runway. Pass an optional local file path or fileSizeBytes for a free dry-run upload cost estimate. '
+      + 'Pins auto-fund approval/deposit shortfalls from the wallet when autoFund is enabled (default); check here before disabling it.',
     parameters: {
       path: { type: 'string', description: 'Optional local file path to estimate upload deposit requirements for.' },
       fileSizeBytes: { type: 'number', description: 'Optional byte size to estimate upload deposit requirements for (alternative to path).' },
