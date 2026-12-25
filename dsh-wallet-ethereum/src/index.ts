@@ -109,18 +109,20 @@ function translateOwsError(operation: string, wallet: string, chain: string, cau
   const text = cause instanceof Error ? cause.message : String(cause)
   const advice
     = text.includes('WALLET_NOT_FOUND')
-      ? `no OWS vault wallet named "${wallet}" exists — create or import it (ows wallet create/import)`
+      ? `no OWS vault wallet named "${wallet}" exists — create or import it (ows wallet create/import) or update wallets.<name>.wallet in cordis.patch.yml`
       : text.includes('POLICY_DENIED')
-        ? 'the OWS policy engine denied this operation for the supplied API key — review the key\'s policies'
+        ? 'the OWS policy engine denied this operation for the supplied API key — review the key\'s chain/spend/contract policies in OWS or issue an authorized key'
         : text.includes('INVALID_PASSPHRASE')
-          ? 'the resolved credential is not this vault\'s passphrase — check the credential your keyRef references'
-          : text.includes('API_KEY_EXPIRED')
-            ? 'the resolved ows_key_… API token has expired — issue a new one and update the referenced credential'
-            : text.includes('API_KEY_NOT_FOUND')
-              ? 'the resolved ows_key_… API token does not resolve to a key — it may have been revoked'
-              : text.includes('CHAIN_NOT_SUPPORTED') || text.includes('CAIP_PARSE_ERROR')
-                ? `OWS has no signer for chain "${chain}"`
-                : text
+          ? 'the resolved credential is not this vault\'s passphrase — verify the credential referenced by keyRef (or pass an ows_key_… API token)'
+          : text.includes('PASSPHRASE_REQUIRED') || text.includes('CREDENTIAL_REQUIRED') || text.includes('MISSING_PASSPHRASE') || text.includes('UNAUTHORIZED')
+            ? 'this OWS vault requires a passphrase or ows_key_… API token — configure keyRef on the wallet in cordis.patch.yml and populate that credential'
+            : text.includes('API_KEY_EXPIRED')
+              ? 'the resolved ows_key_… API token has expired — issue a new one (ows key create) and update the referenced credential'
+              : text.includes('API_KEY_NOT_FOUND')
+                ? 'the resolved ows_key_… API token does not resolve to a key — it may have been revoked; issue a new key (ows key create) and update the referenced credential'
+                : text.includes('CHAIN_NOT_SUPPORTED') || text.includes('CAIP_PARSE_ERROR')
+                  ? `OWS has no signer for chain "${chain}" (supported families: ${Object.keys(CHAIN_FAMILY_PREFIXES).join(', ')})`
+                  : text
   return new Error(`dsh-wallet-ethereum: ${operation} failed for wallet "${wallet}" on "${chain}": ${advice}`, { cause })
 }
 
@@ -152,7 +154,8 @@ function accountAddress(info: OwsWalletInfo, chain: string, wallet: string): Wal
   if (account === undefined) {
     throw new Error(
       `dsh-wallet-ethereum: OWS wallet "${wallet}" has no ${chain} account `
-      + `(accounts: ${info.accounts.map(candidate => candidate.chainId).join(', ') || 'none'})`,
+      + `(accounts: ${info.accounts.map(candidate => candidate.chainId).join(', ') || 'none'}) — `
+      + `derive or enable a ${chain} (${prefix}*) account in OWS wallet "${wallet}" or update wallets.<name>.chain in cordis.patch.yml`,
     )
   }
   return account.address
@@ -253,13 +256,16 @@ export class OwsEthereumCryptoAdapter implements CryptoAdapter {
   async signDigest(keyMaterial: unknown, digestHex: string): Promise<WalletSignature> {
     const context = asOwsContext(keyMaterial)
     if (!/^0x[0-9a-fA-F]{64}$/.test(digestHex)) {
-      throw new Error('dsh-wallet-ethereum: signDigest expects a 0x-prefixed 32-byte digest hex string')
+      throw new Error(
+        'dsh-wallet-ethereum: signDigest expects a 0x-prefixed 32-byte digest hex string (66 chars: 0x + 64 hex digits)',
+      )
     }
     const fn = this.signer.signDigest
     if (typeof fn !== 'function') {
       throw new Error(
         'dsh-wallet-ethereum: OWS build exposes only EIP-191 signMessage — raw digest signing unavailable. '
-        + 'Update @open-wallet-standard/core to a build with signDigest/sign_hash, or use signTypedData when surfaced.',
+        + 'For EIP-712 / raw-digest gates (e.g. Haven-AOL), configure dsh-wallet-ethereum with provider: "raw" '
+        + '(and a 0x private key in keyRef), or update @open-wallet-standard/core to a build with signDigest/sign_hash.',
       )
     }
     try {

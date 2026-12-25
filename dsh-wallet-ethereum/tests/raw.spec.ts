@@ -115,6 +115,26 @@ describe('RawEthereumCryptoAdapter (EIP-712 gate fix)', () => {
     await expect(adapter.signDigest({ nope: true }, gateDigest(VERIFIER)))
       .rejects.toThrow(/not produced by this adapter/)
   })
+
+  it('diagnoses mismatched OWS tokens and mnemonics without echoing secrets', async () => {
+    const adapter = new RawEthereumCryptoAdapter('evm')
+    const owsToken = 'ows_key_supersecret_token_value_12345'
+    const mnemonic = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about'
+
+    const owsErr = await adapter.loadKey({ wallet: 'agent', chain: 'evm', secret: owsToken })
+      .then(() => undefined, (e: unknown) => String(e))
+    expect(owsErr).toContain('provider: "ows"')
+    expect(owsErr).not.toContain('supersecret')
+
+    const mnemonicErr = await adapter.loadKey({ wallet: 'agent', chain: 'evm', secret: mnemonic })
+      .then(() => undefined, (e: unknown) => String(e))
+    expect(mnemonicErr).toContain('multi-word phrase')
+    expect(mnemonicErr).not.toContain('abandon')
+
+    const { keyMaterial } = await adapter.loadKey({ wallet: 'agent', chain: 'evm', secret: PRIVATE_KEY })
+    await expect(adapter.signTransaction(keyMaterial, 'not-a-tx'))
+      .rejects.toThrow(/0x-prefixed hex-encoded serialized unsigned transaction bytes/)
+  })
 })
 
 describe('provider: raw composition (no OWS)', () => {

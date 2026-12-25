@@ -104,10 +104,16 @@ interface ResolvedDescriptor {
  */
 function resolveDescriptor(name: string, descriptor: WalletDescriptor): ResolvedDescriptor {
   if (descriptor.chain.trim().length === 0) {
-    throw new WalletError('invalid-key-ref', `wallet "${name}": chain must be a non-empty chain family (e.g. "evm")`)
+    throw new WalletError(
+      'invalid-key-ref',
+      `wallet "${name}": chain must be a non-empty chain family (e.g. "evm") — set wallets.${name}.chain under the wallet plugin in cordis.patch.yml`,
+    )
   }
   if (descriptor.wallet.trim().length === 0) {
-    throw new WalletError('invalid-key-ref', `wallet "${name}": wallet must be a non-empty provider-scoped selector`)
+    throw new WalletError(
+      'invalid-key-ref',
+      `wallet "${name}": wallet must be a non-empty provider-scoped selector (e.g. OWS vault wallet name) — set wallets.${name}.wallet under the wallet plugin in cordis.patch.yml`,
+    )
   }
   if (descriptor.keyRef === undefined) {
     return { chain: descriptor.chain, wallet: descriptor.wallet }
@@ -124,7 +130,7 @@ function resolveDescriptor(name: string, descriptor: WalletDescriptor): Resolved
       `wallet "${name}": keyRef ${JSON.stringify(truncateForDiagnostics(descriptor.keyRef))} is not a credential reference. `
       + 'Configuration carries the NAME of a credential (a POSIX-style environment-variable name, e.g. '
       + '"HAVEN_WALLET_PASSPHRASE"), never the secret itself — store the value with your credential provider '
-      + 'and reference it here.',
+      + `and reference its name in wallets.${name}.keyRef.`,
       { cause },
     )
   }
@@ -174,7 +180,10 @@ export class WalletRuntime extends Service {
    */
   register(chain: string, adapter: CryptoAdapter): () => void {
     if (this.adapters.has(chain)) {
-      throw new WalletError('duplicate-adapter', `an adapter for chain "${chain}" is already registered`)
+      throw new WalletError(
+        'duplicate-adapter',
+        `an adapter for chain "${chain}" is already registered — dispose the previous registration or remove the duplicate provider plugin row in cordis.patch.yml`,
+      )
     }
     this.adapters.set(chain, adapter)
     return () => {
@@ -258,13 +267,29 @@ export class WalletRuntime extends Service {
    */
   async withLock<T>(name: string, task: () => Promise<T>): Promise<T> {
     if (!this.wallets.has(name)) {
-      const known = [...this.wallets.keys()].join(', ') || 'none'
-      throw new WalletError('wallet-not-found', `wallet "${name}" is not configured (configured: ${known})`)
+      throw this.walletNotFoundError(name)
     }
     const prior = this.locks.get(name) ?? Promise.resolve()
     const run = prior.then(task)
     this.locks.set(name, run.then(() => undefined, () => undefined))
     return run
+  }
+
+  /** Actionable lookup failure telling callers which wallets exist or how to add one. */
+  private walletNotFoundError(name: string): WalletError {
+    if (this.wallets.size === 0) {
+      return new WalletError(
+        'wallet-not-found',
+        `wallet "${name}" is not configured (configured: none) — `
+        + `add wallets.${name} ({ chain, wallet, keyRef }) under the wallet plugin in cordis.patch.yml`,
+      )
+    }
+    const known = [...this.wallets.keys()].join(', ')
+    return new WalletError(
+      'wallet-not-found',
+      `wallet "${name}" is not configured (configured: ${known}) — `
+      + `pass one of the configured wallet names or add wallets.${name} under the wallet plugin in cordis.patch.yml`,
+    )
   }
 
   /** The shared operation pipeline behind both signing entry points. */
@@ -289,7 +314,8 @@ export class WalletRuntime extends Service {
     if (typeof adapter.signDigest !== 'function') {
       throw new WalletError(
         'chain-unsupported',
-        `no adapter signDigest for chain "${descriptor.chain}" — chain adapter does not expose raw digest signing`,
+        `no adapter signDigest for chain "${descriptor.chain}" — chain adapter does not expose raw digest signing `
+        + '(for EIP-712 / raw-digest gates on EVM, configure dsh-wallet-ethereum with provider: "raw")',
       )
     }
     const signature = await adapter.signDigest(keyMaterial, payload)
@@ -312,8 +338,7 @@ export class WalletRuntime extends Service {
   }> {
     const descriptor = this.wallets.get(name)
     if (descriptor === undefined) {
-      const known = [...this.wallets.keys()].join(', ') || 'none'
-      throw new WalletError('wallet-not-found', `wallet "${name}" is not configured (configured: ${known})`)
+      throw this.walletNotFoundError(name)
     }
     const adapter = this.adapters.get(descriptor.chain)
     if (adapter === undefined) {
@@ -321,7 +346,7 @@ export class WalletRuntime extends Service {
       throw new WalletError(
         'chain-unsupported',
         `no adapter is registered for chain "${descriptor.chain}" (registered: ${registered}) — `
-        + 'load a wallet provider plugin (e.g. dsh-wallet-ethereum) for this chain family',
+        + `load a wallet provider plugin (e.g. dsh-wallet-ethereum) and include "${descriptor.chain}" in its chains config`,
       )
     }
     if (descriptor.keyRef === undefined) {
@@ -332,7 +357,7 @@ export class WalletRuntime extends Service {
       throw new WalletError(
         'credential-unconfigured',
         `wallet "${name}": credential reference "${descriptor.keyRef}" resolves to no value — `
-        + 'configure it with your credential provider before signing',
+        + `set ${descriptor.keyRef} in your credential store or environment (or check wallets.${name}.keyRef in cordis.patch.yml) before signing`,
       )
     }
     return {

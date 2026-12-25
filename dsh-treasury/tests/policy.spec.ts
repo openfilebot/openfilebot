@@ -118,10 +118,12 @@ describe('tools/pre-execute gate (through the executor)', () => {
 
     const result = await execute('paid_action')
     expect(result.isError).toBe(true)
-    expect(result.content).toEqual([{
-      type: 'text',
-      text: 'Error: treasury denied paid_action: DEPLETED — no funds available',
-    }])
+    const text = (result.content[0] as { type: string; text: string }).text
+    expect(text).toContain('Error: treasury denied paid_action: DEPLETED — no funds available')
+    expect(text).toContain('category "tools"')
+    expect(text).toContain('$0.05')
+    expect(text).toContain('get_balances')
+    expect(text).toContain('wallet_info')
     expect(ran).toEqual([]) // enforcement, not decoration: the body never ran
   })
 
@@ -149,11 +151,30 @@ describe('tools/pre-execute gate (through the executor)', () => {
 
     const denied = await execute('paid_action')
     expect(denied.isError).toBe(true)
-    expect(denied.content[0]).toMatchObject({ text: expect.stringContaining('Denied in CRITICAL state') })
+    const deniedText = (denied.content[0] as { type: string; text: string }).text
+    expect(deniedText).toContain('Denied in CRITICAL state')
+    expect(deniedText).toContain('infrastructure, storage')
+    expect(deniedText).toContain('get_balances')
 
     const approved = await execute('paid_infra')
     expect(approved.isError).toBe(false)
     expect(ran).toEqual(['paid_infra'])
+  })
+
+  it('denies category-cap exhaustion in FUNDED state with cap percentages and recovery hints', async () => {
+    const { ctx, ran, execute } = await toolHarness({
+      treasury: { burnWindowMs: 30 * 86_400_000 },
+    })
+    await ctx.treasury.updateBalances([usd(1_000_000)]) // $1
+    await ctx.treasury.recordExpense({ category: 'tools', amount: 140_000 }) // 14% = tools cap
+    expect(ctx.treasury.state()).toBe('funded')
+
+    const denied = await execute('paid_action')
+    expect(denied.isError).toBe(true)
+    const text = (denied.content[0] as { type: string; text: string }).text
+    expect(text).toContain('14% spent vs 14% cap')
+    expect(text).toContain('get_balances')
+    expect(ran).toEqual([])
   })
 
   it('leaves zero-cost calls ungated even in DEPLETED (a free read is not a spend)', async () => {

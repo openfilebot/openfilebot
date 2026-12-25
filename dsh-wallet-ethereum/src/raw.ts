@@ -68,9 +68,21 @@ function normalizePrivateKey(secret: string | undefined): `0x${string}` {
   }
   const normalized = cleaned.startsWith('0x') ? cleaned : `0x${cleaned}`
   if (!/^0x[0-9a-fA-F]{64}$/.test(normalized)) {
+    if (cleaned.startsWith('ows_key_')) {
+      throw new Error(
+        'dsh-wallet-ethereum(raw): resolved credential is not a 0x-prefixed 32-byte private key '
+        + '(looks like an OWS API token — switch wallet-ethereum config to provider: "ows", or store a 64-hex secp256k1 private key in the credential referenced by keyRef)',
+      )
+    }
+    if (/\s/.test(cleaned)) {
+      throw new Error(
+        'dsh-wallet-ethereum(raw): resolved credential is not a 0x-prefixed 32-byte private key '
+        + '(looks like a multi-word phrase or passphrase — export the derived 32-byte hex private key into the credential referenced by keyRef, or use provider: "ows")',
+      )
+    }
     throw new Error(
       'dsh-wallet-ethereum(raw): resolved credential is not a 0x-prefixed 32-byte private key '
-      + '(expected 66 chars, 0x + 64 hex)',
+      + `(expected 66 chars: 0x + 64 hex digits, got ${cleaned.length} chars) — update the credential referenced by keyRef`,
     )
   }
   return normalized as `0x${string}`
@@ -126,7 +138,8 @@ export class RawEthereumCryptoAdapter implements CryptoAdapter {
       tx = Transaction.from(payload)
     } catch (cause) {
       throw new Error(
-        'dsh-wallet-ethereum(raw): signTransaction expects hex-encoded serialized transaction bytes',
+        'dsh-wallet-ethereum(raw): signTransaction expects 0x-prefixed hex-encoded serialized unsigned transaction bytes '
+        + '(e.g. from viem serializeTransaction or ethers Transaction.unsignedSerialized)',
         { cause },
       )
     }
@@ -145,7 +158,9 @@ export class RawEthereumCryptoAdapter implements CryptoAdapter {
   async signDigest(keyMaterial: unknown, digestHex: string): Promise<WalletSignature> {
     const context = asRawContext(keyMaterial)
     if (!/^0x[0-9a-fA-F]{64}$/.test(digestHex)) {
-      throw new Error('dsh-wallet-ethereum(raw): signDigest expects a 0x-prefixed 32-byte digest hex string')
+      throw new Error(
+        'dsh-wallet-ethereum(raw): signDigest expects a 0x-prefixed 32-byte digest hex string (66 chars: 0x + 64 hex digits)',
+      )
     }
     return new SigningKey(context.privateKey).sign(digestHex).serialized as `0x${string}`
   }

@@ -119,6 +119,36 @@ export interface CostDecision {
 }
 
 /**
+ * Format an integer µUSD amount as a readable USD string (e.g. `$12.50`,
+ * `$0.05`, or `$0.0025` for sub-cent spends so small fees do not round to `$0.00`).
+ * @param microUsd - integer micro-USD (USD × 1e6).
+ * @returns human-readable dollar figure.
+ */
+export function formatMicroUsd(microUsd: number): string {
+  if (!Number.isFinite(microUsd) || microUsd === 0) return '$0.00'
+  const sign = microUsd < 0 ? '-' : ''
+  const abs = Math.abs(microUsd)
+  const dollars = abs / 1_000_000
+  if (abs >= 10_000) return `${sign}$${dollars.toFixed(2)}`
+  if (abs >= 100) return `${sign}$${dollars.toFixed(4)}`
+  return `${sign}$${dollars.toFixed(6)}`
+}
+
+/**
+ * Format runway days for human/model consumption without exposing the raw
+ * `9999` sentinel as an unexplained number.
+ * @param runwayDays - whole days of runway.
+ * @param dailyBurnUsd - optional daily burn in µUSD.
+ * @returns readable runway string (`unlimited (no active burn)` or `<N>d`).
+ */
+export function formatRunwayDays(runwayDays: number, dailyBurnUsd?: number): string {
+  if (runwayDays >= INFINITE_RUNWAY_DAYS || (dailyBurnUsd !== undefined && dailyBurnUsd <= 0)) {
+    return 'unlimited (no active burn)'
+  }
+  return `${runwayDays}d`
+}
+
+/**
  * The per-state cost-authorization matrix, extracted from haven-core's
  * Treasury machine state handlers as one pure function:
  *
@@ -147,14 +177,23 @@ export function authorizeCost(
     case 'funded':
       return isBudgetAvailable(budget, category, spentPercentage)
         ? { approved: true, reason: 'Authorized' }
-        : { approved: false, reason: `Budget limit reached for category "${category}"` }
+        : {
+            approved: false,
+            reason: `Budget limit reached for category "${category}" (${spentPercentage}% spent vs ${budget[category]}% cap)`,
+          }
     case 'low':
       if (category === 'reserve') {
-        return { approved: false, reason: 'Reserve locked in LOW state' }
+        return {
+          approved: false,
+          reason: 'Reserve locked in LOW state (runway 8–30d; fund above 30d runway to unlock reserve)',
+        }
       }
       return isBudgetAvailable(budget, category, spentPercentage)
         ? { approved: true, reason: 'Authorized (cost-conscious)' }
-        : { approved: false, reason: `Budget exhausted in LOW state for category "${category}"` }
+        : {
+            approved: false,
+            reason: `Budget exhausted in LOW state for category "${category}" (${spentPercentage}% spent vs ${budget[category]}% cap)`,
+          }
     case 'critical':
       if (category === 'infrastructure') {
         return { approved: true, reason: 'Infrastructure authorized (survival)' }
@@ -165,9 +204,15 @@ export function authorizeCost(
       if (category === 'inference') {
         return estimatedCostUsd < CRITICAL_INFERENCE_CAP_USD
           ? { approved: true, reason: 'Minimal inference authorized (survival)' }
-          : { approved: false, reason: 'Inference too expensive in CRITICAL state' }
+          : {
+              approved: false,
+              reason: `Inference too expensive in CRITICAL state (${formatMicroUsd(estimatedCostUsd)} >= ${formatMicroUsd(CRITICAL_INFERENCE_CAP_USD)} survival cap — shorten context or fund treasury)`,
+            }
       }
-      return { approved: false, reason: `Denied in CRITICAL state (category "${category}")` }
+      return {
+        approved: false,
+        reason: `Denied in CRITICAL state (category "${category}" paused; only infrastructure, storage, and minimal inference under ${formatMicroUsd(CRITICAL_INFERENCE_CAP_USD)} are permitted)`,
+      }
     case 'depleted':
       return { approved: false, reason: 'DEPLETED — no funds available' }
     default:

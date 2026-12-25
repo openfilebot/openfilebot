@@ -56,6 +56,7 @@ export interface LiveTreasuryBalance {
   readonly amount: number // smallest unit as number (treasury schema requires number)
   readonly usdEstimate: number // micro-USD (USD * 1e6), integer
   readonly raw: bigint
+  readonly decimals?: number
   readonly priceUsd: number
   readonly rpcUrl: string
 }
@@ -283,7 +284,9 @@ export function parseHexQuantity(hex: unknown): bigint {
 /** Encode ERC-20 `balanceOf(address)` calldata. */
 export function encodeBalanceOf(walletAddress: string): string {
   const addr = walletAddress.startsWith('0x') ? walletAddress : `0x${walletAddress}`
-  if (!/^0x[0-9a-fA-F]{40}$/.test(addr)) throw new Error(`invalid wallet address: ${walletAddress}`)
+  if (!/^0x[0-9a-fA-F]{40}$/.test(addr)) {
+    throw new Error(`invalid wallet address: ${walletAddress} (expected a 0x-prefixed 20-byte EVM address, 42 chars)`)
+  }
   const stripped = addr.slice(2).toLowerCase()
   // selector 0x70a08231 + left-padded 32-byte address
   return `0x70a08231${'0'.repeat(24)}${stripped}`
@@ -298,20 +301,33 @@ export interface PriceMap {
   readonly source: string
 }
 
+const STATIC_USD_PRICES: ReadonlyArray<readonly [string, number]> = [
+  ['ETH', 3000],
+  ['FIL', 4.0],
+  ['tFIL', 0],
+  ['USDC', 1],
+  ['USDT', 1],
+  ['DAI', 1],
+  ['USDFC', 1],
+  ['USDFC_PAY', 1],
+]
+
+/** Build an offline/deterministic static price map without making network requests. */
+export function createStaticPriceMap(): PriceMap {
+  const prices = new Map<string, number>(STATIC_USD_PRICES)
+  return {
+    get: (token: string) => prices.get(token),
+    source: 'fallback-static',
+  }
+}
+
 /**
  * Fetch USD prices for native assets. Falls back to static estimates when
  * the oracle is unreachable — the caller still gets balances, just with
  * estimated valuation.
  */
 export async function fetchPrices(): Promise<PriceMap> {
-  const fallback = new Map<string, number>([
-    ['ETH', 3000],
-    ['FIL', 4.0],
-    ['tFIL', 0],
-    ['USDC', 1],
-    ['USDFC', 1],
-    ['USDFC_PAY', 1],
-  ])
+  const fallback = new Map<string, number>(STATIC_USD_PRICES)
   try {
     const controller = new AbortController()
     const timeout = setTimeout(() => controller.abort(), PRICE_TIMEOUT_MS)
@@ -417,7 +433,9 @@ export async function fetchAllLiveBalances(
   // Normalize address: checksum not required, but must be 0x-prefixed and 40 hex chars
   const normalizedAddress = walletAddress.startsWith('0x') ? walletAddress : `0x${walletAddress}`
   if (!/^0x[0-9a-fA-F]{40}$/.test(normalizedAddress)) {
-    throw new Error(`invalid wallet address for live fetch: ${walletAddress}`)
+    throw new Error(
+      `invalid wallet address for live fetch: ${walletAddress} (expected a 0x-prefixed 20-byte EVM address, 42 chars)`,
+    )
   }
 
   const chainResults = await Promise.all(
@@ -451,6 +469,7 @@ export async function fetchAllLiveBalances(
             amount: Number.isFinite(amount) ? amount : 0,
             usdEstimate,
             raw: raw.raw,
+            decimals: raw.decimals,
             priceUsd: price,
             rpcUrl: raw.rpcUrl,
           })
@@ -525,29 +544,45 @@ export function toTreasuryBalances(result: LiveFetchResult): Array<{ chain: stri
 }
 
 /** Token decimals registry for display — extends with chain defaults as fallback. */
-const DISPLAY_DECIMALS: Record<string, number> = { USDC: 6, USDFC: 18, USDFC_PAY: 18, ETH: 18, FIL: 18, tFIL: 18 }
+const DISPLAY_DECIMALS: Record<string, number> = {
+  USDC: 6,
+  USDT: 6,
+  WBTC: 8,
+  DAI: 18,
+  WETH: 18,
+  USDFC: 18,
+  USDFC_PAY: 18,
+  ETH: 18,
+  BNB: 18,
+  MATIC: 18,
+  POL: 18,
+  AVAX: 18,
+  FIL: 18,
+  tFIL: 18,
+}
 
 /**
  * Format a raw smallest-unit amount as a human-readable string.
- * Caps to 6 decimals for readability, strips trailing zeros.
+ * Caps to 6 decimals for readability, strips trailing zeros, and marks tiny
+ * non-zero dust as `<0.000001` so non-zero balances are not mistaken for zero.
  */
 export function formatLiveAmount(token: string, raw: bigint | number, decimalsHint?: number): string {
   const d = decimalsHint ?? DISPLAY_DECIMALS[token] ?? 18
   const rawBig = typeof raw === 'bigint' ? raw : BigInt(Math.round(raw))
+  const negative = rawBig < BigInt(0)
+  const abs = negative ? -rawBig : rawBig
   const divisor = BigInt(10) ** BigInt(d)
-  const whole = rawBig / divisor
-  const frac = rawBig % divisor
-  if (frac === BigInt(0)) return whole.toString()
+  const whole = abs / divisor
+  const frac = abs % divisor
+  if (frac === BigInt(0)) return `${negative ? '-' : ''}${whole.toString()}`
   const fracStr = frac.toString().padStart(d, '0').replace(/0+$/, '')
-  const display = `${whole.toString()}.${fracStr}`
-  // Cap to 6 decimals for UI
-  if (display.includes('.')) {
-    const [w, f] = display.split('.') as [string, string]
-    const capped = f.slice(0, 6)
-    const trimmed = capped.replace(/0+$/, '')
-    return trimmed.length === 0 ? w : `${w}.${trimmed}`
+  const capped = fracStr.slice(0, 6)
+  const trimmed = capped.replace(/0+$/, '')
+  if (trimmed.length === 0) {
+    if (whole === BigInt(0)) return `${negative ? '-' : ''}<0.000001`
+    return `${negative ? '-' : ''}${whole.toString()}`
   }
-  return display
+  return `${negative ? '-' : ''}${whole.toString()}.${trimmed}`
 }
 
 /**

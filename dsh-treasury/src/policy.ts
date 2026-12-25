@@ -36,7 +36,8 @@ import type {} from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-token-meter'
 import type {} from './index.ts'
 import type { BudgetCategory, CostDecision } from './haven.ts'
-import { BUDGET_CATEGORIES } from './haven.ts'
+import { BUDGET_CATEGORIES, formatMicroUsd, formatRunwayDays } from './haven.ts'
+import type { TreasuryReport } from './types.ts'
 
 /** Cordis plugin name. */
 export const name = 'treasury-policy'
@@ -168,6 +169,28 @@ function resolvePolicyConfig(config: Config): ResolvedPolicyConfig {
 }
 
 /**
+ * Format an actionable policy denial explaining why the request/tool was
+ * rejected, the current treasury snapshot, and which tools resolve it.
+ */
+export function formatPolicyDenial(
+  target: string,
+  category: BudgetCategory,
+  estimatedCostUsd: number,
+  decision: CostDecision,
+  report: TreasuryReport,
+): string {
+  const snapshot = `category "${category}", estimated cost ${formatMicroUsd(estimatedCostUsd)}; `
+    + `treasury ${report.state.toUpperCase()} (${formatMicroUsd(report.totalValueUsd)} balance, `
+    + `${formatMicroUsd(report.dailyBurnUsd)}/day burn, runway ${formatRunwayDays(report.runwayDays, report.dailyBurnUsd)})`
+  const recovery = report.state === 'depleted'
+    ? 'Next: call get_balances with {"live":true,"sync":true} to sync recent on-chain deposits, or call wallet_info for the funding address (free read tools remain available).'
+    : report.state === 'critical'
+      ? 'Next: call get_balances with {"live":true,"sync":true} to check for new deposits or wallet_info to fund above 7d runway; infrastructure, storage, and free read tools remain allowed.'
+      : 'Next: call get_balances with {"live":true,"sync":true} to refresh treasury valuation (category caps scale with total balance), call wallet_info to top up, or use free read tools.'
+  return `treasury denied ${target}: ${decision.reason} [${snapshot}]. ${recovery}`
+}
+
+/**
  * Install the enforcement listeners.
  * @param ctx - plugin context; listeners are scoped to it and disposed with it.
  * @param config - validated {@link Config}.
@@ -208,7 +231,11 @@ export function apply(ctx: Context, config: Config): void {
       if (!decision.approved) {
         // Short-circuit: no next(), and a middleware throw fails the request
         // without recovery — the strongest halt this seam offers.
-        throw new TreasuryDeniedError(`treasury denied inference: ${decision.reason}`, decision)
+        const report = ctx.treasury.report()
+        throw new TreasuryDeniedError(
+          formatPolicyDenial('inference', 'inference', estimatedCostUsd, decision, report),
+          decision,
+        )
       }
     }
     const callConfig = await next()
@@ -241,7 +268,11 @@ export function apply(ctx: Context, config: Config): void {
       if (!decision.approved) {
         // Short-circuit: no next(). The registry materializes the error
         // result, so denial holds for every caller that reaches the executor.
-        return { kind: 'deny', reason: `treasury denied ${exec.name}: ${decision.reason}` }
+        const report = ctx.treasury.report()
+        return {
+          kind: 'deny',
+          reason: formatPolicyDenial(exec.name, category, costUsd, decision, report),
+        }
       }
     }
     admitted.set(exec.token, { category, costUsd, tool: exec.name })
