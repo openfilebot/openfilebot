@@ -104,6 +104,13 @@ export function formatBusyAck(kind: BusyAckKind, elapsedMs: number, override?: s
 }
 /** Default slash commands handled zero-token without an LLM turn. */
 export const DEFAULT_SLASH_COMMANDS: readonly string[] = ['goal', 'compact', 'status', 'help']
+/** Concise progressive-disclosure help text per built-in/standard slash command. */
+export const SLASH_COMMAND_HELP: Readonly<Record<string, string>> = {
+  status: '/status — Show live turn state, active goal progress/blockers, treasury state, and running background jobs (zero-token).',
+  help: '/help [command] — List available commands, or pass a command name (e.g. /help goal) for usage.',
+  goal: '/goal [pause|resume|clear] — Inspect or control the active autonomous goal. "/goal pause" sets an operator hold until "/goal resume" or "/goal clear".',
+  compact: '/compact — Summarize older conversation history to free context window space.',
+}
 /**
  * How long a turn may run before the timed busy ack fires. The admit-time
  * ack only covers inbounds that arrive mid-turn; a turn that STARTS from an
@@ -329,8 +336,14 @@ export function formatTurnErrorMessage(errorDetail: string | undefined, override
     if (/TREASURY_DENIED|insufficient funds|DEPLETED/i.test(errorDetail)) {
       return 'I paused because the treasury is out of funds for this request — top up the wallet balance and try again (or send /status to check).'
     }
+    if (/context.?length|maximum context|too many tokens|prompt is too long|token limit/i.test(errorDetail)) {
+      return 'This conversation hit the model context limit — send /compact to summarize history, then resend your request.'
+    }
     if (/401|403|unauthorized|forbidden|API.?KEY|AUTH|credential/i.test(errorDetail)) {
       return 'I hit an authentication or configuration error — please ask the operator to check credentials and try again.'
+    }
+    if (/502|503|504|bad gateway|service unavailable|overloaded|ECONNREFUSED|ECONNRESET/i.test(errorDetail)) {
+      return 'The model backend is temporarily unreachable — wait a moment and try resending your request (or send /status to check).'
     }
     if (/timeout|timed out|ETIMEDOUT/i.test(errorDetail)) {
       return 'That request timed out before finishing — please try resending it.'
@@ -737,7 +750,22 @@ class XmtpChannelRuntime {
         + 'configure it with your credential provider before connecting',
       )
     }
-    return hexToBytes(resolved.value)
+    let keyBytes: Uint8Array
+    try {
+      keyBytes = hexToBytes(resolved.value.trim())
+    } catch {
+      throw new Error(
+        `dsh-channel-xmtp: credential "${this.config.dbEncryptionKeyRef}" is not valid hex — `
+        + 'provide a 32-byte (64 hex chars, optional 0x prefix) XMTP database encryption key',
+      )
+    }
+    if (keyBytes.byteLength !== 32) {
+      throw new Error(
+        `dsh-channel-xmtp: credential "${this.config.dbEncryptionKeyRef}" decoded to ${keyBytes.byteLength} bytes — `
+        + 'XMTP database encryption keys must be exactly 32 bytes (64 hex chars, optional 0x prefix)',
+      )
+    }
+    return keyBytes
   }
 
   /** Consent auto-allow sweep, ported verbatim: individual failures are swallowed. */
@@ -1520,10 +1548,18 @@ class XmtpChannelRuntime {
               return
             }
             if (slash.name === 'help') {
-              await this.sendDirectReply(conversationId, message.id, this.formatHelpReply(allowed))
+              const topic = slash.line.replace(/^\/help\b/i, '').trim().replace(/^\//, '').toLowerCase()
+              await this.sendDirectReply(conversationId, message.id, this.formatHelpReply(allowed, topic || undefined))
               console.log('[xmtp] slash command', conversationId.slice(0, 8), '/help')
               return
             }
+            await this.sendDirectReply(
+              conversationId,
+              message.id,
+              `Command "/${slash.name}" is not available on this profile (commands service not mounted). ${this.formatHelpReply(allowed)}`,
+            )
+            console.log('[xmtp] unavailable slash command', conversationId.slice(0, 8), `/${slash.name}`)
+            return
           } else {
             await this.sendDirectReply(
               conversationId,
@@ -1610,10 +1646,16 @@ class XmtpChannelRuntime {
     await this.persist()
   }
 
-  /** Format the zero-token `/help` reply listing available slash commands. */
-  private formatHelpReply(allowed: readonly string[]): string {
+  /** Format the zero-token `/help` reply (command list, or detailed help for one command). */
+  private formatHelpReply(allowed: readonly string[], topic?: string): string {
     const unique = [...new Set(allowed)]
     const list = unique.map(name => `/${name}`).join(', ')
+    if (topic !== undefined && topic !== '') {
+      if (!unique.includes(topic)) {
+        return `Unknown command "/${topic}". Available commands: ${list}.`
+      }
+      return SLASH_COMMAND_HELP[topic] ?? `/${topic} — Enabled slash command. Send /help to see all commands.`
+    }
     return `Available commands: ${list}.`
   }
 
@@ -1630,13 +1672,24 @@ class XmtpChannelRuntime {
     }
     const get = (this.ctx as unknown as { get?: (n: string) => unknown }).get?.bind(this.ctx)
     try {
-      const goals = get?.('goals') as { get?: (a: Agent) => { phase?: string; objective?: string; roundsStarted?: number; maxGoalRounds?: number } | undefined } | undefined
+      const goals = get?.('goals') as {
+        get?: (a: Agent) => {
+          phase?: string
+          objective?: string
+          roundsStarted?: number
+          maxGoalRounds?: number
+          blockedReason?: { code?: string; message?: string }
+        } | undefined
+      } | undefined
       const goal = goals?.get?.(agent)
       if (goal !== undefined && goal !== null) {
         const rounds = typeof goal.roundsStarted === 'number' && typeof goal.maxGoalRounds === 'number'
           ? ` (round ${goal.roundsStarted}/${goal.maxGoalRounds})`
           : ''
         lines.push(`Goal: ${goal.phase ?? 'unknown'}${rounds}${goal.objective ? ` — ${goal.objective}` : ''}`)
+        if (goal.phase === 'blocked' && goal.blockedReason?.message) {
+          lines.push(`Goal blocker: ${goal.blockedReason.message} — send /goal resume once unblocked, or /goal clear to drop it.`)
+        }
       }
     } catch { /* goals optional */ }
     try {
@@ -1649,7 +1702,10 @@ class XmtpChannelRuntime {
             ? treasury.status()?.state
             : undefined
       if (typeof state === 'string' && state !== '') {
-        lines.push(`Treasury: ${state}`)
+        const lowHint = /^(?:depleted|critical|unfunded)$/i.test(state)
+          ? ' (top up wallet balance to unblock paid steps)'
+          : ''
+        lines.push(`Treasury: ${state}${lowHint}`)
       }
     } catch { /* treasury optional */ }
     try {
@@ -1663,6 +1719,10 @@ class XmtpChannelRuntime {
         if (typeof count === 'number') lines.push(`Jobs: ${count} running`)
       }
     } catch { /* jobs optional */ }
+    const queued = this.coalesced.get(conversationId)?.contents.length ?? 0
+    if (queued > 0) {
+      lines.push(`Queued: ${queued} buffered message(s) waiting for the current turn`)
+    }
     return lines.join('\n')
   }
 

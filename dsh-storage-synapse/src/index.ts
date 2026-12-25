@@ -1061,9 +1061,66 @@ const FUND_RESULT_SCHEMA = {
     transactionHash: { type: 'string' },
     allowanceTransactionHash: { type: 'string' },
     reason: { type: 'string', required: true },
-    status: PAYMENT_STATUS_SCHEMA,
+    status: { ...PAYMENT_STATUS_SCHEMA, required: true },
   },
 } as const
+
+/** Plain-optional tool output shapes (no `| undefined`) for strict `exactOptionalPropertyTypes`. */
+type PaymentStatusToolOutput = Omit<PaymentStatusSnapshot, 'estimate'> & {
+  readonly estimate?: NonNullable<PaymentStatusSnapshot['estimate']>
+}
+
+type FundResultToolOutput = Omit<FundResult, 'transactionHash' | 'allowanceTransactionHash' | 'status'> & {
+  readonly transactionHash?: string
+  readonly allowanceTransactionHash?: string
+  readonly status: PaymentStatusToolOutput
+}
+
+function toPaymentStatusOutput(snap: PaymentStatusSnapshot): PaymentStatusToolOutput {
+  const { estimate, ...rest } = snap
+  return estimate !== undefined ? { ...rest, estimate } : rest
+}
+
+function toFundResultOutput(res: FundResult): FundResultToolOutput {
+  const { transactionHash, allowanceTransactionHash, status, ...rest } = res
+  return {
+    ...rest,
+    ...(transactionHash !== undefined ? { transactionHash } : {}),
+    ...(allowanceTransactionHash !== undefined ? { allowanceTransactionHash } : {}),
+    status: toPaymentStatusOutput(status),
+  }
+}
+
+/** Stat a local file path for tool inputs with classified, actionable errors. */
+async function statLocalFile(rawPath: string, toolName: string): Promise<{ path: string; size: number }> {
+  const trimmed = rawPath.trim()
+  if (trimmed === '') {
+    throw new SynapseError(
+      `${toolName}: path must be a non-empty local file path`,
+      { code: 'SYNAPSE_INVALID_REQUEST', permanent: true },
+    )
+  }
+  let info: Awaited<ReturnType<typeof stat>>
+  try {
+    info = await stat(trimmed)
+  } catch (err: unknown) {
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+      throw new SynapseError(
+        `${toolName}: local file not found at "${trimmed}" — verify the file path exists on disk before retrying`,
+        { code: 'SYNAPSE_NOT_FOUND', permanent: true },
+        { cause: err },
+      )
+    }
+    throw toSynapseError(err)
+  }
+  if (!info.isFile()) {
+    throw new SynapseError(
+      `${toolName}: "${trimmed}" is a directory, not a file — archive directories into a single file before pinning or estimating`,
+      { code: 'SYNAPSE_INVALID_REQUEST', permanent: true },
+    )
+  }
+  return { path: trimmed, size: info.size }
+}
 
 /** Render one pin status as the model-facing text block. */
 function renderStatus(value: PinStatus | TrackedPinStatus): { type: 'text'; text: string }[] {
@@ -1074,7 +1131,11 @@ function renderStatus(value: PinStatus | TrackedPinStatus): { type: 'text'; text
       return [{ type: 'text', text: `${value.cid}: pinned (provider ${value.provider}${piece})` }]
     }
     if (tracked.state === 'failed') {
-      return [{ type: 'text', text: `${value.cid || tracked.id}: failed (${tracked.error ?? 'unknown error'}) — poll synapse_pin_status with id "${tracked.id}" or re-submit.` }]
+      const codeTag = tracked.code !== undefined ? ` [${tracked.code}]` : ''
+      const next = tracked.code === 'SYNAPSE_PAYMENT'
+        ? 'check synapse_payment_status and top up with synapse_fund before calling synapse_pin again.'
+        : `fix the cause and re-submit with synapse_pin (or inspect id "${tracked.id}" via synapse_pin_status).`
+      return [{ type: 'text', text: `${value.cid || tracked.id}: failed${codeTag} (${tracked.error ?? 'unknown error'}) — ${next}` }]
     }
     const where = value.cid !== '' ? value.cid : tracked.id
     return [{ type: 'text', text: `${where}: ${tracked.state} (id ${tracked.id}). Do not call synapse_pin_status in a loop; the host will wake this session when the pin verifies. Use synapse_pin_status only when you need an on-demand check.`
@@ -1093,7 +1154,7 @@ function renderPendingPins(value: {
 }): { type: 'text'; text: string }[] {
   const pending = value.pending ?? []
   if (pending.length === 0) {
-    return [{ type: 'text', text: 'No pending pins for this session. Call synapse_list_pins again after a synapse_pin if you lost its id.' }]
+    return [{ type: 'text', text: 'No pending pins for this session. Completed pins drop off this list — check a known CID or pin_… id with synapse_pin_status, or submit a new upload with synapse_pin.' }]
   }
   const lines = pending.map(pin => {
     const cid = pin.cid !== undefined ? `, cid ${pin.cid}` : ''
@@ -1105,8 +1166,8 @@ function renderPendingPins(value: {
   return [{ type: 'text', text: lines.join('\n') }]
 }
 
-/** Render Filecoin Pay + wallet status clearly so any agent distinguishes wallet vs. contract balances. */
-function renderPaymentStatus(value: PaymentStatusSnapshot): { type: 'text'; text: string }[] {
+/** Render Filecoin Pay + wallet status clearly so any agent distinguishes wallet vs. contract balances and knows what next. */
+function renderPaymentStatus(value: Omit<PaymentStatusToolOutput, 'runwayState'> & { readonly runwayState: string }): { type: 'text'; text: string }[] {
   const nativeSymbol = value.chainId === 314159 ? 'tFIL' : 'FIL'
   const runwayText = value.runwayState === 'active'
     ? `${value.runwayDays}d ${value.runwayHours}h net runway (${value.coverageDays}d ${value.coverageHours}h total coverage, burn ${value.spendRatePerDayUsdfc} USDFC/day)`
@@ -1128,20 +1189,35 @@ function renderPaymentStatus(value: PaymentStatusSnapshot): { type: 'text'; text
     lines.push(
       `- Upload estimate (${est.fileSizeBytes} bytes, copies=${est.copies}, withCDN=${est.withCDN}, newDataSets=${est.newDataSetCount}): ${verdict}`,
     )
+    if (!value.hasSufficientGas) {
+      lines.push(`Next: fund wallet ${value.address} on ${value.chain} with ${nativeSymbol} for gas before calling synapse_fund or synapse_pin.`)
+    } else if (est.ready) {
+      lines.push('Next: ready to pin — call synapse_pin with path (or cid).')
+    } else if (est.canSelfFundFromWallet) {
+      lines.push(`Next: call synapse_pin directly (autoFund deposits ${est.depositNeededUsdfc} USDFC from wallet), or pre-fund explicitly with synapse_fund.`)
+    } else {
+      lines.push(`Next: fund wallet ${value.address} on ${value.chain} with at least ${est.walletShortfallUsdfc} USDFC, then retry synapse_payment_status or synapse_fund.`)
+    }
+  } else if (!value.hasSufficientGas) {
+    lines.push(`Next: fund wallet ${value.address} on ${value.chain} with ${nativeSymbol} for gas before calling synapse_fund or synapse_pin.`)
+  } else if (!value.warmStorageApproved || value.availableUsdfcRaw === '0') {
+    lines.push('Next: pass path or fileSizeBytes here to dry-run an upload, or call synapse_fund (setup: true) to approve Warm Storage and seed Filecoin Pay.')
+  } else {
+    lines.push('Next: call synapse_pin to upload and pin content, or pass path/fileSizeBytes here to estimate a specific upload.')
   }
   return [{ type: 'text', text: lines.join('\n') }]
 }
 
 /** Render a funding/approval outcome with verified post-commit balances and tx hash(es). */
-function renderFundResult(value: FundResult): { type: 'text'; text: string }[] {
+function renderFundResult(value: Omit<FundResultToolOutput, 'status'> & { readonly status?: Omit<PaymentStatusToolOutput, 'runwayState'> & { readonly runwayState: string } }): { type: 'text'; text: string }[] {
   const summary = value.adjusted
     ? `Filecoin Pay updated (${value.reason}): deposited ${value.depositedUsdfc} USDFC`
       + `${value.allowancesUpdated ? ', Warm Storage operator approved' : ''}`
       + `${value.transactionHash ? `, tx ${value.transactionHash}` : ''}`
       + `${value.allowanceTransactionHash ? `, approval tx ${value.allowanceTransactionHash}` : ''}.`
     : 'Filecoin Pay already meets target (no deposit or approval transaction needed).'
-  const statusText = renderPaymentStatus(value.status)[0]?.text ?? ''
-  return [{ type: 'text', text: `${summary}\n${statusText}` }]
+  const statusText = value.status !== undefined ? (renderPaymentStatus(value.status)[0]?.text ?? '') : ''
+  return [{ type: 'text', text: statusText ? `${summary}\n${statusText}` : summary }]
 }
 
 /**
@@ -1196,11 +1272,24 @@ export function apply(ctx: Context, config: Config): void {
     output: { schema: PIN_STATUS_SCHEMA, render: (_args, value) => renderStatus(value) },
     async execute(args: { path?: string; cid?: string; gate?: string; waitMs?: number }, exec): Promise<TrackedPinStatus> {
       console.log(`[synapse_pin] called path=${args.path ?? ''} cid=${args.cid ?? ''} waitMs=${args.waitMs ?? ''}`)
-      if ((args.path === undefined) === (args.cid === undefined)) {
-        throw new SynapseError('provide exactly one of path or cid', { code: 'SYNAPSE_INVALID_REQUEST', permanent: true })
+      const hasPath = args.path !== undefined
+      const hasCid = args.cid !== undefined
+      if (hasPath === hasCid) {
+        throw new SynapseError(
+          'provide exactly one of path (local file to upload and pin) or cid (existing CID to verify/renew)',
+          { code: 'SYNAPSE_INVALID_REQUEST', permanent: true },
+        )
+      }
+      const cleanPath = args.path?.trim()
+      const cleanCid = args.cid?.trim()
+      if (hasPath && !cleanPath) {
+        throw new SynapseError('path must be a non-empty local file path', { code: 'SYNAPSE_INVALID_REQUEST', permanent: true })
+      }
+      if (hasCid && !cleanCid) {
+        throw new SynapseError('cid must be a non-empty content identifier', { code: 'SYNAPSE_INVALID_REQUEST', permanent: true })
       }
       if (args.waitMs !== undefined && (!Number.isInteger(args.waitMs) || args.waitMs < 0)) {
-        throw new SynapseError('waitMs must be a non-negative integer', { code: 'SYNAPSE_INVALID_REQUEST', permanent: true })
+        throw new SynapseError('waitMs must be a non-negative integer (milliseconds, e.g. 30000)', { code: 'SYNAPSE_INVALID_REQUEST', permanent: true })
       }
       const waitMs = Math.min(args.waitMs ?? synapse.defaultWaitMs, synapse.maxWaitMs)
       const signal: AbortSignal | undefined = (exec as any)?.signal
@@ -1212,32 +1301,33 @@ export function apply(ctx: Context, config: Config): void {
       try {
         const sessionId = sessionIdOf(exec)
         let record: StoredPin
-        if (args.path !== undefined) {
+        if (cleanPath !== undefined) {
+          await statLocalFile(cleanPath, 'synapse_pin')
           let hashed: Awaited<ReturnType<typeof hashFileSha256>>
           try {
-            hashed = await hashFileSha256(args.path)
+            hashed = await hashFileSha256(cleanPath)
           } catch (e: unknown) {
             throw toSynapseError(e)
           }
           record = await synapse.beginPinRecord({
             contentKey: shaContentKey(hashed.hex),
-            title: basename(args.path),
+            title: basename(cleanPath),
             sessionId,
-            path: args.path,
+            path: cleanPath,
             sha256: hashed.hex,
           })
         } else {
           record = await synapse.beginPinRecord({
-            contentKey: cidContentKey(args.cid as string),
-            title: args.cid as string,
+            contentKey: cidContentKey(cleanCid as string),
+            title: cleanCid as string,
             sessionId,
-            cid: args.cid as string,
+            cid: cleanCid as string,
           })
         }
         if (record.state === 'pinned') return synapse.pinStatusFromRecord(record)
         const flight = synapse.startPinFlight(record, {
-          path: args.path,
-          cid: args.cid,
+          path: cleanPath,
+          cid: cleanCid,
           gate: args.gate,
           signal,
           onProgress,
@@ -1268,35 +1358,54 @@ export function apply(ctx: Context, config: Config): void {
 
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'synapse_pin_status',
-    description: 'Check whether a CID is currently pinned on Filecoin Warm Storage. '
-      + 'Pass the durable pin id (pin_…) returned by synapse_pin to poll a tracked pin — terminal results replay from the '
-      + 'record store, even after a restart — or a cid for a live one-shot check. Lost the id? Call synapse_list_pins to rediscover.',
+    description: 'Check liveness of a Filecoin Warm Storage pin. '
+      + 'Pass the durable pin id (pin_…) from synapse_pin to check a tracked pin (replays terminal results even after a restart), '
+      + 'or pass a cid for a live one-shot check — returns pin state, redundancy, and CommP pieceCid when mapped. '
+      + 'Do not poll in a loop while pending (the host wakes this session on verification); call synapse_list_pins if you lost the id, '
+      + 'or synapse_pin to re-pin if not pinned.',
     parameters: {
-      cid: { type: 'string', description: 'Content identifier to check. Exactly one of cid or id.' },
-      id: { type: 'string', description: 'Durable pin handle id (pin_…) from synapse_pin. Exactly one of cid or id.' },
+      cid: { type: 'string', description: 'Root content identifier to check live. Exactly one of cid or id.' },
+      id: { type: 'string', description: 'Durable pin handle id (pin_…) returned by synapse_pin. Exactly one of cid or id.' },
     },
     output: { schema: PIN_STATUS_SCHEMA, render: (_args, value) => renderStatus(value) },
     execute: async (args: { cid?: string; id?: string }, exec): Promise<TrackedPinStatus | {
       cid: string; provider: string; expiresAt: number; redundancy: number; pieceCid?: string
     }> => {
-      if ((args.cid === undefined) === (args.id === undefined)) {
-        throw new SynapseError('provide exactly one of cid or id', { code: 'SYNAPSE_INVALID_REQUEST', permanent: true })
+      const hasCid = args.cid !== undefined
+      const hasId = args.id !== undefined
+      if (hasCid === hasId) {
+        throw new SynapseError(
+          'provide exactly one of id (pin_… handle from synapse_pin) or cid (content identifier); call synapse_list_pins if you lost the id',
+          { code: 'SYNAPSE_INVALID_REQUEST', permanent: true },
+        )
+      }
+      const cleanId = args.id?.trim()
+      const cleanCid = args.cid?.trim()
+      if (hasId && !cleanId) {
+        throw new SynapseError('id must be a non-empty pin handle (pin_…) — call synapse_list_pins to rediscover pending pins', {
+          code: 'SYNAPSE_INVALID_REQUEST', permanent: true,
+        })
+      }
+      if (hasCid && !cleanCid) {
+        throw new SynapseError('cid must be a non-empty content identifier', {
+          code: 'SYNAPSE_INVALID_REQUEST', permanent: true,
+        })
       }
       const sessionId = sessionIdOf(exec)
-      if (args.id !== undefined) {
-        const record = await synapse.getPinRecord(args.id)
+      if (cleanId !== undefined) {
+        const record = await synapse.getPinRecord(cleanId)
         if (!record || !PinStore.ownerPermits(record, sessionId)) {
-          throw new SynapseError(`dsh-storage-synapse: unknown pin id ${args.id} — call synapse_list_pins to rediscover pending pins`, {
+          throw new SynapseError(`dsh-storage-synapse: unknown pin id ${cleanId} — call synapse_list_pins to rediscover pending pins`, {
             code: 'SYNAPSE_NOT_FOUND', permanent: true,
           })
         }
         return synapse.pinStatusFromRecord(await synapse.refreshPinRecord(record.id))
       }
-      const record = await synapse.findPinByCid(args.cid as string)
+      const record = await synapse.findPinByCid(cleanCid as string)
       if (record && PinStore.ownerPermits(record, sessionId)) {
         return synapse.pinStatusFromRecord(await synapse.refreshPinRecord(record.id))
       }
-      const st: PinStatus = await synapse.checkPin(args.cid as string, (exec as any)?.signal)
+      const st: PinStatus = await synapse.checkPin(cleanCid as string, (exec as any)?.signal)
       return {
         cid: st.cid,
         provider: st.provider,
@@ -1310,10 +1419,9 @@ export function apply(ctx: Context, config: Config): void {
 
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'synapse_list_pins',
-    description: 'List this session\'s pending Synapse pins (storing or awaiting live verification), refreshed live. '
-      + 'Call this when you lost a pin id — e.g. after context compaction dropped it — to rediscover in-flight pins without '
-      + 'resubmitting. Terminal pins are never listed; poll synapse_pin_status with an id for details. The host wakes this '
-      + 'session when a pin verifies, so polling in a loop is unnecessary.',
+    description: 'List this session\'s in-flight Synapse pins (storing or pending_verification), refreshed live. '
+      + 'Pass no arguments; returns each pending pin\'s id, title, state, age, and cid/pieceCid when committed (completed or failed pins drop off). '
+      + 'Call this when a pin id was lost (e.g. after context compaction) instead of re-uploading, then pick by title and pass id to synapse_pin_status only when an on-demand check is needed.',
     parameters: {},
     output: { schema: LIST_PINS_SCHEMA, render: (_args, value) => renderPendingPins(value) },
     execute: async (_args: Record<string, never>, exec): Promise<{
@@ -1340,25 +1448,43 @@ export function apply(ctx: Context, config: Config): void {
 
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'synapse_payment_status',
-    description: 'Inspect Filecoin storage payment state without spending gas: reports wallet FIL/tFIL gas, '
-      + 'wallet USDFC balance, Filecoin Pay contract deposit (gross, locked, available), Warm Storage operator approval, '
-      + 'and storage runway. Pass an optional local file path or fileSizeBytes for a free dry-run upload cost estimate. '
-      + 'Pins auto-fund approval/deposit shortfalls from the wallet when autoFund is enabled (default); check here before disabling it.',
+    description: 'Inspect Filecoin storage payment state without spending gas. '
+      + 'Pass no arguments for an account snapshot, or pass at most one of path or fileSizeBytes (plus optional targetRunwayDays) for a free dry-run upload estimate; '
+      + 'returns wallet FIL/tFIL gas, liquid wallet USDFC, Filecoin Pay contract USDFC (deposited, available, locked), Warm Storage approval, and storage runway. '
+      + 'Pins auto-fund approval/deposit shortfalls from wallet USDFC when autoFund is enabled (default); call synapse_fund to pre-fund explicitly or top up the wallet if blocked.',
     parameters: {
-      path: { type: 'string', description: 'Optional local file path to estimate upload deposit requirements for.' },
-      fileSizeBytes: { type: 'number', description: 'Optional byte size to estimate upload deposit requirements for (alternative to path).' },
-      targetRunwayDays: { type: 'number', description: 'Optional net runway days to include in the upload estimate (default configured autoFundRunwayDays).' },
+      path: { type: 'string', description: 'Optional local file path to estimate upload deposit requirements for. At most one of path or fileSizeBytes.' },
+      fileSizeBytes: { type: 'number', description: 'Optional non-negative byte size to estimate upload deposit requirements for. At most one of path or fileSizeBytes.' },
+      targetRunwayDays: { type: 'number', description: 'Optional non-negative net runway days to include in the upload estimate (default configured autoFundRunwayDays).' },
     },
     output: { schema: PAYMENT_STATUS_SCHEMA, render: (_args, value) => renderPaymentStatus(value) },
-    async execute(args: { path?: string; fileSizeBytes?: number; targetRunwayDays?: number }): Promise<PaymentStatusSnapshot> {
+    async execute(args: { path?: string; fileSizeBytes?: number; targetRunwayDays?: number }): Promise<PaymentStatusToolOutput> {
       if (args.path !== undefined && args.fileSizeBytes !== undefined) {
-        throw new Error('provide at most one of path or fileSizeBytes')
+        throw new SynapseError(
+          'provide at most one of path (local file) or fileSizeBytes (byte size), not both',
+          { code: 'SYNAPSE_INVALID_REQUEST', permanent: true },
+        )
       }
-      const fileSizeBytes = args.path !== undefined ? (await stat(args.path)).size : args.fileSizeBytes
-      return await synapse.paymentStatus({
+      if (args.fileSizeBytes !== undefined && (!Number.isFinite(args.fileSizeBytes) || args.fileSizeBytes < 0)) {
+        throw new SynapseError(
+          `fileSizeBytes must be a non-negative number, got ${args.fileSizeBytes}`,
+          { code: 'SYNAPSE_INVALID_REQUEST', permanent: true },
+        )
+      }
+      if (args.targetRunwayDays !== undefined && (!Number.isFinite(args.targetRunwayDays) || args.targetRunwayDays < 0)) {
+        throw new SynapseError(
+          `targetRunwayDays must be a non-negative number, got ${args.targetRunwayDays}`,
+          { code: 'SYNAPSE_INVALID_REQUEST', permanent: true },
+        )
+      }
+      const fileSizeBytes = args.path !== undefined
+        ? (await statLocalFile(args.path, 'synapse_payment_status')).size
+        : args.fileSizeBytes
+      const snap = await synapse.paymentStatus({
         ...(fileSizeBytes !== undefined ? { fileSizeBytes } : {}),
         ...(args.targetRunwayDays !== undefined ? { targetRunwayDays: args.targetRunwayDays } : {}),
       })
+      return toPaymentStatusOutput(snap)
     },
     presentCall: args => ({
       card: 'generic',
@@ -1370,17 +1496,17 @@ export function apply(ctx: Context, config: Config): void {
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'synapse_fund',
     description: 'Declaratively approve the Filecoin Warm Storage operator and deposit USDFC from the agent wallet '
-      + 'into the Filecoin Pay contract (deposit-only, never withdraws). Idempotent: if the target deposit/runway and '
-      + 'Warm Storage approval are already met on-chain, sends no transaction. '
-      + 'Omit all targets (or pass setup:true) for automatic first-time setup from live pricing; or pass targetDepositUsdfc, '
-      + 'targetRunwayDays, or a file path/fileSizeBytes to fund for a specific upload.',
+      + 'into the Filecoin Pay contract (deposit-only, never withdraws; idempotent no-op when already met on-chain). '
+      + 'Pass no targets (or setup:true alone) for automatic first-time setup; OR pass targetDepositUsdfc alone for a minimum deposit floor; '
+      + 'OR pass targetRunwayDays and/or at most one of path or fileSizeBytes to fund an upcoming upload (with optional maxDepositUsdfc ceiling). '
+      + 'Returns adjusted flag, depositedUsdfc, tx hash(es), and post-commit Filecoin Pay status; next call synapse_pin to store and pin.',
     parameters: {
-      setup: { type: 'boolean', description: 'Run auto-setup from live pricing (initial dataset lockups + 1 USDFC runway). Default when no target is given.' },
-      targetDepositUsdfc: { type: 'string', description: 'Minimum gross deposited USDFC balance in Filecoin Pay (decimal string, e.g. "5" or "2.62").' },
-      targetRunwayDays: { type: 'number', description: 'Minimum net storage runway in days (e.g. 30). May be combined with path or fileSizeBytes.' },
-      path: { type: 'string', description: 'Optional local file path to size the funding plan for.' },
-      fileSizeBytes: { type: 'number', description: 'Optional upcoming file size in bytes (alternative to path).' },
-      maxDepositUsdfc: { type: 'string', description: 'Optional maximum USDFC ceiling this call is allowed to deposit (decimal string).' },
+      setup: { type: 'boolean', description: 'Run auto-setup from live pricing (initial dataset lockups + 1 USDFC runway). Cannot be combined with targetDepositUsdfc or targetRunwayDays.' },
+      targetDepositUsdfc: { type: 'string', description: 'Minimum gross deposited USDFC balance in Filecoin Pay (decimal string, e.g. "5" or "2.62"). Mutually exclusive with targetRunwayDays and setup:true.' },
+      targetRunwayDays: { type: 'number', description: 'Minimum net storage runway in days (non-negative, e.g. 30). Mutually exclusive with targetDepositUsdfc and setup:true; may combine with path or fileSizeBytes.' },
+      path: { type: 'string', description: 'Optional local file path to size the funding plan for. At most one of path or fileSizeBytes.' },
+      fileSizeBytes: { type: 'number', description: 'Optional non-negative upcoming file size in bytes. At most one of path or fileSizeBytes.' },
+      maxDepositUsdfc: { type: 'string', description: 'Optional maximum USDFC ceiling this call may deposit (decimal string, e.g. "10").' },
     },
     output: { schema: FUND_RESULT_SCHEMA, render: (_args, value) => renderFundResult(value) },
     async execute(args: {
@@ -1390,18 +1516,24 @@ export function apply(ctx: Context, config: Config): void {
       path?: string
       fileSizeBytes?: number
       maxDepositUsdfc?: string
-    }): Promise<FundResult> {
+    }): Promise<FundResultToolOutput> {
       if (args.path !== undefined && args.fileSizeBytes !== undefined) {
-        throw new Error('provide at most one of path or fileSizeBytes')
+        throw new SynapseError(
+          'provide at most one of path (local file) or fileSizeBytes (byte size), not both',
+          { code: 'SYNAPSE_INVALID_REQUEST', permanent: true },
+        )
       }
-      const fileSizeBytes = args.path !== undefined ? (await stat(args.path)).size : args.fileSizeBytes
-      return await synapse.fund({
-        setup: args.setup,
-        targetDepositUsdfc: args.targetDepositUsdfc,
-        targetRunwayDays: args.targetRunwayDays,
-        fileSizeBytes,
-        maxDepositUsdfc: args.maxDepositUsdfc,
+      const fileSizeBytes = args.path !== undefined
+        ? (await statLocalFile(args.path, 'synapse_fund')).size
+        : args.fileSizeBytes
+      const res = await synapse.fund({
+        ...(args.setup !== undefined ? { setup: args.setup } : {}),
+        ...(args.targetDepositUsdfc !== undefined ? { targetDepositUsdfc: args.targetDepositUsdfc } : {}),
+        ...(args.targetRunwayDays !== undefined ? { targetRunwayDays: args.targetRunwayDays } : {}),
+        ...(fileSizeBytes !== undefined ? { fileSizeBytes } : {}),
+        ...(args.maxDepositUsdfc !== undefined ? { maxDepositUsdfc: args.maxDepositUsdfc } : {}),
       })
+      return toFundResultOutput(res)
     },
     presentCall: args => ({
       card: 'generic',

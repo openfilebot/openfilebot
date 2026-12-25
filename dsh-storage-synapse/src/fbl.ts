@@ -168,7 +168,7 @@ export function unwrapLeaf(data: Uint8Array, leafCid: string): Uint8Array {
   try {
     for (const block of parseManifestCar(data).values()) if (matches(block)) return block
   } catch {}
-  throw new Error(`dsh-storage-synapse: FBL leaf ${leafCid} failed integrity check (bytes do not hash to the leaf CID)`)
+  throw new Error(`dsh-storage-synapse: FBL leaf ${leafCid} failed integrity check (bytes do not hash to the leaf CID) — provider returned corrupted bytes; retry retrieval or inspect pin health with synapse_pin_status`)
 }
 
 /** One leaf's bytes, produced lazily so a huge file is never fully in memory. */
@@ -201,7 +201,7 @@ export async function leafSourceForFile(path: string, size: number): Promise<Lea
         let got = 0
         while (got < length) {
           const { bytesRead } = await fh.read(buf, got, length - got, offset + got)
-          if (bytesRead === 0) throw new Error(`dsh-storage-synapse: ${path} changed size during FBL slicing`)
+          if (bytesRead === 0) throw new Error(`dsh-storage-synapse: ${path} changed size during FBL slicing — ensure no process is still writing to the file before calling synapse_pin`)
           got += bytesRead
         }
         return buf
@@ -237,7 +237,10 @@ export async function storeAsFbl(
   deps: FblStoreDeps,
   repair?: FblStoreRepair,
 ): Promise<{ cid: string; pieceCid: string; leafPieces: string[] }> {
-  if (source.count > MAX_LEAVES) throw new Error(`dsh-storage-synapse: file needs ${source.count} FBL leaves (max ${MAX_LEAVES})`)
+  if (source.count > MAX_LEAVES) {
+    const maxMib = Math.floor((MAX_LEAVES * fblInternals.leafSize) / (1024 * 1024))
+    throw new Error(`dsh-storage-synapse: file needs ${source.count} FBL leaves (max ${MAX_LEAVES}, ~${maxMib} MiB) — split the archive into smaller parts before calling synapse_pin`)
+  }
   const leaves: Array<[number, Uint8Array]> = []
   const leafPieces: string[] = []
   for (let i = 0; i < source.count; i += 1) {

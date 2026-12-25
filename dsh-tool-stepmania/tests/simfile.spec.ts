@@ -1,7 +1,8 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { apply } from '../src/index.ts'
 import { inspectSimfile, inspectStepmaniaDirectory, parseBpmRange, toHavenFieldSlug } from '../src/simfile.ts'
 
 const tempDirs: string[] = []
@@ -146,5 +147,106 @@ describe('dsh-tool-stepmania simfile & pack inspector', () => {
   it('normalizes BPM pairs and Haven filename slugs deterministically', () => {
     expect(parseBpmRange('0.000=128.000,64.000=256.500')).toEqual([128, 256.5])
     expect(toHavenFieldSlug('In The Groove 2 (Official)!')).toBe('in_the_groove_2_official')
+  })
+
+  it('distinguishes a missing directory from a file/archive path with actionable recovery text', () => {
+    const root = makeTempDir()
+    const zipFile = join(root, 'pack.zip')
+    writeFileSync(zipFile, 'PK-dummy')
+    expect(() => inspectStepmaniaDirectory(join(root, 'missing'))).toThrow(/StepMania directory does not exist/)
+    expect(() => inspectStepmaniaDirectory(zipFile)).toThrow(/path is a file, not an unpacked directory.*extract the archive/)
+  })
+})
+
+describe('dsh-tool-stepmania registered tools UX and validation', () => {
+  function mountTools() {
+    const tools = new Map<string, any>()
+    const ctx: any = {
+      effect: (fn: () => void) => fn(),
+      tools: { register: (tool: any) => { tools.set(tool.name, tool); return () => tools.delete(tool.name) } },
+    }
+    apply(ctx, { etternaApiUrl: 'https://api.etternaonline.com/v2/packs', timeoutMs: 5_000 })
+    return tools
+  }
+
+  it('registers all three tools with progressive-disclosure descriptions and presentCall', () => {
+    const tools = mountTools()
+    expect([...tools.keys()]).toEqual(['stepmania_search', 'stepmania_inspect_pack', 'stepmania_package_pack'])
+    for (const tool of tools.values()) {
+      expect(tool.description).toContain('Next:')
+      expect(typeof tool.presentCall).toBe('function')
+    }
+    expect(tools.get('stepmania_search').presentCall({ query: 'Stamina' })).toMatchObject({ kind: 'read' })
+    expect(tools.get('stepmania_inspect_pack').presentCall({ path: '/tmp/my-pack' })).toMatchObject({ kind: 'read' })
+    expect(tools.get('stepmania_package_pack').presentCall({ sourceDir: '/tmp/my-pack' })).toMatchObject({ kind: 'execute' })
+  })
+
+  it('stepmania_search guides empty queries, direct hits, missing mirrors, and HTTP failures', async () => {
+    const tools = mountTools()
+    const search = tools.get('stepmania_search')
+    expect(await search.execute({ query: '   ' })).toContain('prowlarr_search')
+
+    const origFetch = globalThis.fetch
+    try {
+      globalThis.fetch = vi.fn(async () => ({
+        ok: true,
+        json: async () => ({
+          data: [{ attributes: { name: 'Stamina Pack', overall: 22.5, size: 104_857_600, download: 'https://dl.test/stamina.zip' } }],
+        }),
+      })) as unknown as typeof fetch
+      const hitText = await search.execute({ query: 'Stamina', limit: 5 })
+      expect(hitText).toContain('Stamina Pack (MSD avg: 22.5, 100 MB)')
+      expect(hitText).toContain('downloadUrl: https://dl.test/stamina.zip')
+      expect(hitText).toContain('Next: pass a hit\'s downloadUrl to download_file')
+
+      globalThis.fetch = vi.fn(async () => ({
+        ok: true,
+        json: async () => ({ data: [{ attributes: { name: 'Mirrorless Pack', overall: 15 } }] }),
+      })) as unknown as typeof fetch
+      const noUrlText = await search.execute({ query: 'Mirrorless' })
+      expect(noUrlText).toContain('no direct downloadUrl was listed')
+      expect(noUrlText).toContain('prowlarr_search')
+
+      globalThis.fetch = vi.fn(async () => ({ ok: false, status: 503 })) as unknown as typeof fetch
+      const httpErr = await search.execute({ query: 'DDR' })
+      expect(httpErr).toContain('HTTP 503')
+      expect(httpErr).toContain('prowlarr_search')
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
+
+  it('stepmania_inspect_pack and stepmania_package_pack validate paths and emit nextStep guidance', async () => {
+    const tools = mountTools()
+    const inspect = tools.get('stepmania_inspect_pack')
+    const pkg = tools.get('stepmania_package_pack')
+
+    await expect(inspect.execute({ path: '   ' })).rejects.toThrow(/path is required/)
+    await expect(pkg.execute({ sourceDir: '', outputDir: '/tmp' })).rejects.toThrow(/sourceDir is required/)
+    await expect(pkg.execute({ sourceDir: '/tmp', outputDir: '  ' })).rejects.toThrow(/outputDir is required/)
+
+    const root = makeTempDir()
+    const packDir = join(root, 'Valid Pack')
+    const songDir = join(packDir, 'MAX 300')
+    mkdirSync(songDir, { recursive: true })
+    writeFileSync(join(songDir, 'max300.sm'), SAMPLE_SM)
+    writeFileSync(join(songDir, 'max300.ogg'), 'OggS-dummy-audio')
+
+    const inspectJson = JSON.parse(await inspect.execute({ path: packDir }))
+    expect(inspectJson.valid).toBe(true)
+    expect(inspectJson.nextStep).toContain('stepmania_package_pack')
+
+    const existingFile = join(root, 'not-a-dir.txt')
+    writeFileSync(existingFile, 'x')
+    await expect(pkg.execute({ sourceDir: packDir, outputDir: existingFile })).rejects.toThrow(/existing file, not a directory/)
+
+    const brokenDir = join(root, 'Broken Pack')
+    const brokenSong = join(brokenDir, 'Silent')
+    mkdirSync(brokenSong, { recursive: true })
+    writeFileSync(join(brokenSong, 'silent.sm'), SAMPLE_SM)
+    const brokenInspect = JSON.parse(await inspect.execute({ path: brokenDir }))
+    expect(brokenInspect.valid).toBe(false)
+    expect(brokenInspect.nextStep).toContain('Do not package or seal')
+    await expect(pkg.execute({ sourceDir: brokenDir, outputDir: join(root, 'out') })).rejects.toThrow(/Refusing to package invalid StepMania pack.*stepmania_inspect_pack/)
   })
 })

@@ -92,9 +92,10 @@ export function isReadOnlyCheckIn(content: readonly { readonly type: string; rea
   }
   const normalized = text.trim().toLowerCase().replace(/\s+/g, ' ')
   if (normalized.length === 0) return false
-  if (/^\/(?:status|help)$/.test(normalized)) return true
+  if (/^\/(?:status|help|goal(?:\s+status)?)$/.test(normalized)) return true
   if (/^\?+$/.test(normalized)) return true
-  return /^(?:status|progress|update|updates|any update|any updates|still working|still there|are you there|what'?s the status|how'?s it going|check status|eta)[?!.]*$/.test(normalized)
+  if (/^(?:done|done yet|is it done|finished|almost done|how much longer|working|ping)\?+$/.test(normalized)) return true
+  return /^(?:status|progress|update|updates|any update|any updates|still working|still there|are you there|what'?s the status|how'?s it going|check status|eta|ping)[?!.]*$/.test(normalized)
 }
 
 /**

@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { createGoalHandlers, assertTodosComplete, clampRounds, renderAutonomousWrapup } from '../src/index.ts'
+import { apply, createGoalHandlers, assertTodosComplete, clampRounds, renderAutonomousWrapup, renderGoalValue } from '../src/index.ts'
 import { OperatorHold, createFileOperatorHoldStore, goalToolExecution, requireRootAgent } from '../src/authority.ts'
 import { DEFAULT_PATROL_CRON, DEFAULT_PATROL_TITLE, ensurePatrol, formatTreasuryBlockNotice, installLifecycle, patrolRequest, shouldRearm, treasuryTrips, runningJobs } from '../src/lifecycle.ts'
 
@@ -94,6 +94,55 @@ describe('tools', () => {
     const txt = renderAutonomousWrapup('ship', 'blocked', 'indexer down')[0].text
     expect(txt).toContain('<goal_blocked>'); expect(txt).toContain('schedule_create'); expect(txt).not.toContain("user's next instruction")
     expect(clampRounds(undefined, 24)).toBeUndefined()
+  })
+  it('validates empty objective, active collision, stale revision, and empty edit with actionable recovery hints', async () => {
+    const w = fakeWorld('active')
+    await expect(w.handlers.create_goal({ objective: '   ' }, { agent: w.agent })).rejects.toMatchObject({
+      code: 'GOAL_TOOL_INVALID_UPDATE',
+    })
+    await expect(w.handlers.create_goal({ objective: 'second goal' }, { agent: w.agent })).rejects.toThrow(/goal "g1" \(revision 2, phase active\) already exists.*update_goal/)
+    await expect(w.handlers.update_goal({ goal_id: 'g1', revision: 1, action: 'pause' }, { agent: w.agent })).rejects.toMatchObject({
+      code: 'GOAL_REVISION_CONFLICT',
+    })
+    await expect(w.handlers.update_goal({ goal_id: 'g1', revision: 2, action: 'edit' }, { agent: w.agent })).rejects.toMatchObject({
+      code: 'GOAL_TOOL_INVALID_UPDATE',
+    })
+    await w.handlers.update_goal({ goal_id: 'g1', revision: 2, action: 'clear' }, { agent: w.agent })
+    await expect(w.handlers.update_goal({ goal_id: 'g1', revision: 2, action: 'pause' }, { agent: w.agent })).rejects.toMatchObject({
+      code: 'GOAL_NOT_FOUND',
+    })
+  })
+  it('renderGoalValue formats null, active, paused, blocked, and complete states with clear next steps', () => {
+    expect(renderGoalValue({ goal: null })[0].text).toContain('create_goal')
+    expect(renderGoalValue({
+      goal: { id: 'g1', revision: 2, objective: 'ship album', phase: 'active', roundsStarted: 1, maxGoalRounds: 24 },
+      activation: 'armed',
+    })[0].text).toMatch(/Goal "g1" \(revision 2\): active, armed.*todo_write.*update_goal/s)
+    expect(renderGoalValue({
+      goal: { id: 'g1', revision: 3, objective: 'ship album', phase: 'blocked', roundsStarted: 2, maxGoalRounds: 24, blockedReason: { code: 'treasury-depleted', message: 'need gas' } },
+      activation: 'disarmed',
+    })[0].text).toMatch(/Blocker \(treasury-depleted\): need gas.*replace_blocked/s)
+  })
+  it('apply registers get_goal, create_goal, and update_goal with progressive-disclosure parameter descriptions and presentCall', () => {
+    const registered: any[] = []
+    const ctx: any = {
+      on: vi.fn(),
+      get: () => undefined,
+      tools: { register: (def: any) => registered.push(def) },
+      goals: fakeWorld('active').goals,
+      systemPrompt: { section: vi.fn(), getSectionOrder: () => 0 },
+    }
+    apply(ctx, { maxAutonomousGoalRounds: 16 })
+    expect(registered.map(t => t.name)).toEqual(['get_goal', 'create_goal', 'update_goal'])
+    for (const tool of registered) {
+      expect(tool.description.length).toBeGreaterThan(40)
+      for (const [paramName, schema] of Object.entries<any>(tool.parameters)) {
+        expect(schema.description, `${tool.name}.${paramName}`).toBeTruthy()
+      }
+    }
+    expect(registered[0].presentCall({})).toMatchObject({ kind: 'read' })
+    expect(registered[1].presentCall({ objective: 'Release album' })).toMatchObject({ kind: 'execute', title: 'Create goal: Release album' })
+    expect(registered[2].presentCall({ action: 'complete', goal_id: 'g1' })).toMatchObject({ kind: 'execute', title: 'Goal complete (g1)' })
   })
 })
 describe('lifecycle', () => {

@@ -1251,7 +1251,9 @@ describe('Focus 3 UX improvements', () => {
   it('formatTurnErrorMessage maps recoverable error categories and preserves overrides', () => {
     expect(channelXmtp.formatTurnErrorMessage('RESOURCE_EXHAUSTED: 429 rate limit')).toContain('rate limit')
     expect(channelXmtp.formatTurnErrorMessage('TREASURY_DENIED: DEPLETED')).toContain('treasury is out of funds')
+    expect(channelXmtp.formatTurnErrorMessage('context_length_exceeded: maximum context length reached')).toContain('/compact')
     expect(channelXmtp.formatTurnErrorMessage('401 Unauthorized: invalid API_KEY')).toContain('authentication or configuration')
+    expect(channelXmtp.formatTurnErrorMessage('503 Service Unavailable')).toContain('temporarily unreachable')
     expect(channelXmtp.formatTurnErrorMessage('ETIMEDOUT: request timed out')).toContain('timed out')
     expect(channelXmtp.formatTurnErrorMessage('MALFORMED_RESPONSE: bad json')).toBe(channelXmtp.DEFAULT_TURN_ERROR_MESSAGE)
     expect(channelXmtp.formatTurnErrorMessage('429', '')).toBe('')
@@ -1343,5 +1345,76 @@ describe('Focus 3 UX improvements', () => {
     expect(conversation.sent[0]).toContain('image exceeds max size 5MB')
     expect(llm.requests).toHaveLength(0)
     expect(runtime().outbox.get('conv-1\nmsg-att-big')).toBe('sent-1')
+  })
+
+  it('supports /help <command> details, blocked goal/treasury diagnostics in /status, and zero-token fallback when commands service is absent', async () => {
+    const { ctx, world, llm, conversation } = await harness()
+    ctx.provide('goals' as never, {
+      get: () => ({
+        phase: 'blocked',
+        objective: 'pin release',
+        roundsStarted: 3,
+        maxGoalRounds: 24,
+        blockedReason: { code: 'treasury-depleted', message: 'out of gas' },
+      }),
+    } as never)
+    ctx.provide('treasury' as never, { state: () => 'depleted' } as never)
+
+    world.onValue!(inbound({ id: 'msg-st-blocked', content: '/status' }))
+    await vi.waitFor(() => { expect(conversation.sent).toHaveLength(1) })
+    expect(conversation.sent[0]).toContain('Goal: blocked (round 3/24) — pin release')
+    expect(conversation.sent[0]).toContain('Goal blocker: out of gas')
+    expect(conversation.sent[0]).toContain('/goal resume')
+    expect(conversation.sent[0]).toContain('Treasury: depleted (top up wallet balance')
+
+    world.onValue!(inbound({ id: 'msg-help-goal', content: '/help goal' }))
+    await vi.waitFor(() => { expect(conversation.sent).toHaveLength(2) })
+    expect(conversation.sent[1]).toContain('/goal [pause|resume|clear]')
+
+    world.onValue!(inbound({ id: 'msg-help-unknown', content: '/help bogus' }))
+    await vi.waitFor(() => { expect(conversation.sent).toHaveLength(3) })
+    expect(conversation.sent[2]).toContain('Unknown command "/bogus"')
+
+    // /goal pause without commands service mounted replies zero-token instead of hitting LLM
+    world.onValue!(inbound({ id: 'msg-goal-no-svc', content: '/goal pause' }))
+    await vi.waitFor(() => { expect(conversation.sent).toHaveLength(4) })
+    expect(conversation.sent[3]).toContain('Command "/goal" is not available on this profile')
+    expect(llm.requests).toHaveLength(0)
+  })
+
+  it('validates dbEncryptionKeyRef length with actionable 32-byte guidance', async () => {
+    const world = fakeSdk()
+    const ctx = new Context()
+    await ctx.plugin(MemoryCredentials, { AGENT_WALLET_PASSPHRASE: 'hunter2', SHORT_DB_KEY: '0xdeadbeef' })
+    await ctx.plugin(WalletRuntime, {
+      wallets: { agent: { chain: 'evm', wallet: 'agent-main', keyRef: 'AGENT_WALLET_PASSPHRASE' } },
+    })
+    ctx.wallet.register('evm', new FakeWalletAdapter())
+    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(MemorySessionData)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(SystemPrompt)
+    await ctx.plugin(ToolRuntime)
+    await ctx.plugin(NativeToolRegistry)
+    await ctx.plugin(AgentRegistry)
+    await ctx.plugin(AgentLoop)
+    ctx.llm.registerAdapter(['mock'], new MockLlmAdapter())
+    ctx.provide('agentDefaultModel', { currentSelection: () => ({ provider: 'mock', model: 'mock' }) })
+    const statuses: XmtpStatusEvent[] = []
+    ctx.on('xmtp/status', event => void statuses.push(event))
+    await ctx.plugin(channelXmtp, {
+      wallet: 'agent',
+      env: 'dev',
+      dbEncryptionKeyRef: 'SHORT_DB_KEY',
+      maxReconnectAttempts: 0,
+      reconnectDelayMs: 0,
+    })
+    await vi.waitFor(() => {
+      const last = statuses.at(-1)
+      expect(last?.status).toBe('disconnected')
+      expect(last?.reason).toContain('32 bytes (64 hex chars')
+    })
+    expect(world.clientOptions).toBeUndefined()
   })
 })

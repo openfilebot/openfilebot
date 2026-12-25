@@ -650,7 +650,7 @@ describe('provider selection: no default exclusions, one loud fallback', () => {
     return { backend, dir }
   }
 
-  async function storedBackend(dir: string, backend: FilecoinBackend, pieceCid = PIECE, providerId = 4n) {
+  async function storedBackend(_dir: string, backend: FilecoinBackend, pieceCid = PIECE, providerId = 4n) {
     pinMocks.executeUpload.mockResolvedValueOnce({ pieceCid, copies: [{ providerId, dataSetId: 1n }] })
     const stored = await backend.store(new TextEncoder().encode('payload'))
     return stored.cid
@@ -1271,12 +1271,32 @@ describe('Filecoin Pay status, declarative funding, and upload auto-fund', () =>
     expect(beforeText).toContain('Filecoin Pay contract: 0 USDFC deposited')
     expect(beforeText).toContain('Warm Storage operator: NOT approved')
     expect(beforeText).toContain('wallet can self-fund')
+    expect(beforeText).toContain('Next: call synapse_pin directly')
 
     const fundRes = await execute('synapse_fund', { targetDepositUsdfc: '2.62' })
     expect(fundRes.isError).toBe(false)
     const fundText = (fundRes.content[0] as { text: string }).text
     expect(fundText).toContain('deposited 2.62 USDFC')
     expect(fundText).toContain('Warm Storage operator approved')
+    expect(fundText).toContain('Next: call synapse_pin to upload and pin content')
+
+    // Validation ergonomics on synapse_payment_status and synapse_fund
+    const bothInputs = await execute('synapse_payment_status', { path: '/tmp/a', fileSizeBytes: 10 })
+    expect(bothInputs.isError).toBe(true)
+    expect((bothInputs.content[0] as { text: string }).text).toContain('at most one of path')
+
+    const negBytes = await execute('synapse_payment_status', { fileSizeBytes: -1 })
+    expect(negBytes.isError).toBe(true)
+    expect((negBytes.content[0] as { text: string }).text).toContain('non-negative')
+
+    const badFundCombo = await execute('synapse_fund', { targetDepositUsdfc: '5', targetRunwayDays: 30 })
+    expect(badFundCombo.isError).toBe(true)
+    expect((badFundCombo.content[0] as { text: string }).text).toContain('not both')
+
+    const badSetupCombo = await execute('synapse_fund', { setup: true, targetDepositUsdfc: '5' })
+    expect(badSetupCombo.isError).toBe(true)
+    expect((badSetupCombo.content[0] as { text: string }).text).toContain('setup cannot be combined')
+
     expect(funded).toHaveLength(1)
     expect(funded[0]).toMatchObject({
       address: ADDR,

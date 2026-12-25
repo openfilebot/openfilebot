@@ -286,8 +286,15 @@ function collectSimfiles(dir: string, maxDepth = 4, depth = 0): string[] {
  * canonical filename + `ARKIV_FORMAT v2.3.0` `payload.x` metadata object.
  */
 export function inspectStepmaniaDirectory(rootDir: string, packNameOverride?: string): PackInspection {
-  if (!existsSync(rootDir) || !statSync(rootDir).isDirectory()) {
-    throw new Error(`StepMania directory does not exist: ${rootDir}`)
+  if (!existsSync(rootDir)) {
+    throw new Error(
+      `StepMania directory does not exist: ${rootDir} — verify the extracted pack folder path (unpack any .zip/.7z/.rar archive first).`,
+    )
+  }
+  if (!statSync(rootDir).isDirectory()) {
+    throw new Error(
+      `StepMania path is a file, not an unpacked directory: ${rootDir} — extract the archive into a folder first, then pass that folder path to stepmania_inspect_pack.`,
+    )
   }
   const simfilePaths = collectSimfiles(rootDir)
   const songs = simfilePaths.map(p => inspectSimfile(p))

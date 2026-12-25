@@ -247,6 +247,30 @@ describe('repeat after ambiguous', () => {
     expect(write.calls).toHaveLength(1)
   })
 
+  it('differentiates hooked vs unhooked tools in ambiguous attempt trailers and degrades throwing hooks to unknown', async () => {
+    const write: BodyControl = { calls: [] }
+    write.fail = () => (write.calls.length === 1 ? new Error('timeout after broadcast') : undefined)
+    const { ctx, call } = await mount({ writes: ['w_hooked', 'w_plain'], tools: [writeTool('w_hooked', write), writeTool('w_plain', { calls: [], fail: () => new Error('socket hangup') })] })
+    const dispose = ctx.exactlyOnce.registerCheck('w_hooked', () => { throw new Error('rpc unreachable') })
+    expect(ctx.exactlyOnce.hasCheck('w_hooked')).toBe(true)
+    expect(ctx.exactlyOnce.hasCheck('w_plain')).toBe(false)
+    expect(ctx.exactlyOnce.registeredChecks()).toEqual(['w_hooked'])
+
+    const hookedErr = await call('w_hooked', { v: 'a' }, 'h1')
+    expect(textOf(hookedErr)).toContain('registered read-back hook')
+    const plainErr = await call('w_plain', { v: 'a' }, 'p1')
+    expect(textOf(plainErr)).toContain('has no automatic read-back hook')
+    expect(textOf(plainErr)).toContain('do not blindly resubmit')
+
+    // Throwing read-back hook degrades cleanly to unknown (liveness wins).
+    const retried = await call('w_hooked', { v: 'a' }, 'h2')
+    expect(retried.isError).toBe(false)
+    expect(write.calls).toHaveLength(2)
+
+    dispose()
+    expect(ctx.exactlyOnce.hasCheck('w_hooked')).toBe(false)
+  })
+
   it('dispatches on proceed and unknown verdicts (liveness wins)', async () => {
     for (const kind of ['proceed', 'unknown'] as const) {
       const write: BodyControl = { calls: [] }
@@ -417,8 +441,14 @@ describe('cold session replay', () => {
     expect(GuardPlugin.isReadOnlyCheckIn([{ type: 'text', text: 'status?' }])).toBe(true)
     expect(GuardPlugin.isReadOnlyCheckIn([{ type: 'text', text: '/status' }])).toBe(true)
     expect(GuardPlugin.isReadOnlyCheckIn([{ type: 'text', text: '/help' }])).toBe(true)
+    expect(GuardPlugin.isReadOnlyCheckIn([{ type: 'text', text: '/goal' }])).toBe(true)
+    expect(GuardPlugin.isReadOnlyCheckIn([{ type: 'text', text: '/goal status' }])).toBe(true)
     expect(GuardPlugin.isReadOnlyCheckIn([{ type: 'text', text: '?' }])).toBe(true)
     expect(GuardPlugin.isReadOnlyCheckIn([{ type: 'text', text: 'any update?' }])).toBe(true)
+    expect(GuardPlugin.isReadOnlyCheckIn([{ type: 'text', text: 'done?' }])).toBe(true)
+    expect(GuardPlugin.isReadOnlyCheckIn([{ type: 'text', text: 'is it done?' }])).toBe(true)
+    expect(GuardPlugin.isReadOnlyCheckIn([{ type: 'text', text: 'working?' }])).toBe(true)
+    expect(GuardPlugin.isReadOnlyCheckIn([{ type: 'text', text: '/goal pause' }])).toBe(false)
     expect(GuardPlugin.isReadOnlyCheckIn([{ type: 'text', text: 'retry it now' }])).toBe(false)
     expect(GuardPlugin.isReadOnlyCheckIn([{ type: 'text', text: 'hi' }])).toBe(false)
     expect(GuardPlugin.isReadOnlyCheckIn([{ type: 'text', text: '' }])).toBe(false)

@@ -77,12 +77,17 @@ export function loadAgentDoc(relativeOrAbsPath: string, baseDir: string = packag
   const path = isAbsolute(relativeOrAbsPath) ? relativeOrAbsPath : join(baseDir, relativeOrAbsPath)
   let text: string
   try {
-    text = readFileSync(path, 'utf8')
+    text = readFileSync(path, 'utf8').replace(/\r\n/g, '\n')
   } catch (error: unknown) {
-    throw new Error(`dsh-agent-herald: cannot boot without ${relativeOrAbsPath} (missing: ${path})`, { cause: error })
+    throw new Error(
+      `dsh-agent-herald: cannot boot without ${relativeOrAbsPath} (missing: ${path}) — verify the file exists or check domainDocPath in plugin config`,
+      { cause: error },
+    )
   }
   if (text.trim() === '') {
-    throw new Error(`dsh-agent-herald: cannot boot with an empty ${relativeOrAbsPath}`)
+    throw new Error(
+      `dsh-agent-herald: cannot boot with an empty ${relativeOrAbsPath} (${path}) — populate the markdown doc before starting`,
+    )
   }
   return text
 }
@@ -91,9 +96,11 @@ export function loadAgentDoc(relativeOrAbsPath: string, baseDir: string = packag
  * Re-title the sovereign publisher's base docs when running as a named domain specialist.
  */
 export function specializeAgentText(text: string, config?: Config): string {
-  const agentName = config?.agentName?.trim()
-  if (!agentName || agentName === 'Herald') return text
-  const domainTag = config?.domain?.trim() ? ` (${config.domain.trim()} domain)` : ''
+  const customName = config?.agentName?.trim()
+  const domain = config?.domain?.trim()
+  const agentName = customName && customName !== '' ? customName : 'Herald'
+  if (agentName === 'Herald' && !domain) return text
+  const domainTag = domain ? ` (${domain} domain)` : ''
   return text
     .replace(/^# Herald — (soul|process|workflow)/m, `# ${agentName}${domainTag} — $1`)
     .replace('You are **Herald**, a sovereign release agent.', `You are **${agentName}**${domainTag}, a sovereign release agent.`)

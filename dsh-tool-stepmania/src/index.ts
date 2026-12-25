@@ -79,8 +79,16 @@ async function createZipArchive(stagingParentDir: string, folderName: string, ou
 
   try {
     await execFileAsync('python3', ['-c', pyScript, stagingParentDir, folderName, outputZipPath], { timeout: 120_000 })
-  } catch {
-    await execFileAsync('zip', ['-r', '-q', outputZipPath, folderName], { cwd: stagingParentDir, timeout: 120_000 })
+  } catch (pyErr) {
+    try {
+      await execFileAsync('zip', ['-r', '-q', outputZipPath, folderName], { cwd: stagingParentDir, timeout: 120_000 })
+    } catch (zipErr) {
+      const detail = zipErr instanceof Error ? zipErr.message : String(zipErr)
+      const pyDetail = pyErr instanceof Error ? pyErr.message : String(pyErr)
+      throw new Error(
+        `stepmania_package_pack: failed to build zip archive at "${outputZipPath}" (python3 error: ${pyDetail}; zip error: ${detail}) — ensure python3 or zip is installed and outputDir is writable.`,
+      )
+    }
   }
 }
 
@@ -94,15 +102,18 @@ export function apply(ctx: Context, config: Config): void {
       defineTool({
         name: 'stepmania_search',
         description:
-          'Search public StepMania / Etterna simfile pack catalogs (EtternaOnline API) by pack name, artist, or chart skillset. Returns pack names, sizes, average MSD difficulty ratings, and direct download/mirror URLs usable with download_file.',
+          'Search public StepMania / Etterna simfile pack catalogs (EtternaOnline API). '
+          + 'Pass query (pack name, charter, or skillset keyword) and optional limit (1–25, default 10). '
+          + 'Returns numbered hits with pack names, average MSD difficulty ratings, archive sizes, and direct download/mirror URLs. '
+          + 'Next: pass a hit\'s downloadUrl to download_file, extract the archive, then inspect with stepmania_inspect_pack; if no hits or catalog fails, fall back to prowlarr_search.',
         parameters: {
           query: {
             type: 'string',
-            description: 'Pack name, charter, or skillset keyword (e.g. "DDR", "ITG", "Otaku", "Stamina").',
+            description: 'Non-empty pack name, charter, or skillset keyword (e.g. "DDR", "ITG", "Otaku", "Stamina").',
           },
           limit: {
             type: 'number',
-            description: 'Maximum results to return (default 10, max 25).',
+            description: 'Maximum results to return (integer 1–25; default 10).',
           },
         },
         output: {
@@ -113,8 +124,10 @@ export function apply(ctx: Context, config: Config): void {
         },
         execute: async (args: { query: string; limit?: number }) => {
           const q = String(args.query ?? '').trim()
-          if (!q) return 'Provide a non-empty `query` string to search StepMania packs.'
-          const limit = Math.max(1, Math.min(25, Number(args.limit ?? 10) || 10))
+          if (!q) {
+            return 'Provide a non-empty `query` string (e.g. "DDR", "ITG", "Stamina") to search StepMania packs, or call prowlarr_search for torrent indexers.'
+          }
+          const limit = Math.max(1, Math.min(25, Math.floor(Number(args.limit ?? 10) || 10)))
           try {
             const url = new URL(apiUrl)
             url.searchParams.set('filter[search]', q)
@@ -129,22 +142,32 @@ export function apply(ctx: Context, config: Config): void {
             const body = (await res.json()) as { data?: Array<Record<string, unknown>> }
             const items = Array.isArray(body?.data) ? body.data.slice(0, limit) : []
             if (items.length === 0) {
-              return `No StepMania packs matched "${q}" on EtternaOnline. Try a broader pack keyword or search torrents via prowlarr_search.`
+              return `No StepMania packs matched "${q}" on EtternaOnline. Try a broader pack keyword or search torrents via prowlarr_search with query "${q} stepmania".`
             }
+            let hasDirectDownload = false
             const lines = items.map((entry, idx) => {
               const attrs = (entry['attributes'] ?? entry) as Record<string, unknown>
               const packName = String(attrs['name'] ?? attrs['packname'] ?? `pack-${idx + 1}`)
               const avg = attrs['overall'] ?? attrs['average'] ?? 'n/a'
               const sizeMb = attrs['size'] ? `${Math.round(Number(attrs['size']) / (1024 * 1024))} MB` : 'size unknown'
-              const dl = String(attrs['download'] ?? attrs['mirror'] ?? '')
+              const dl = String(attrs['download'] ?? attrs['mirror'] ?? '').trim()
+              if (dl) hasDirectDownload = true
               return `${idx + 1}. ${packName} (MSD avg: ${avg}, ${sizeMb})${dl ? `\n   downloadUrl: ${dl}` : ''}`
             })
-            return `StepMania Pack Hits for "${q}" (${items.length}):\n${lines.join('\n')}`
+            const next = hasDirectDownload
+              ? 'Next: pass a hit\'s downloadUrl to download_file, extract the archive, then validate with stepmania_inspect_pack before stepmania_package_pack.'
+              : `Next: no direct downloadUrl was listed — search prowlarr_search with "${q} stepmania" or ask for a mirror URL.`
+            return `StepMania Pack Hits for "${q}" (${items.length}):\n${lines.join('\n')}\n\n${next}`
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err)
             return `StepMania catalog probe failed (${msg}). Fall back to prowlarr_search or direct archive URL via download_file.`
           }
         },
+        presentCall: args => ({
+          card: 'generic',
+          title: args?.query ? `Search StepMania packs: ${String(args.query).trim().slice(0, 50)}` : 'Search StepMania packs',
+          kind: 'read',
+        }),
       }),
     ),
   )
@@ -155,15 +178,18 @@ export function apply(ctx: Context, config: Config): void {
       defineTool({
         name: 'stepmania_inspect_pack',
         description:
-          'Inspect an unpacked StepMania pack or song directory on disk. Parses all .sm and .ssc simfiles, verifies playable audio (.ogg/.mp3/.wav/.flac), banners, backgrounds, BPM ranges, step types, and difficulty meters, and outputs the canonical Haven filename plus the ready-to-use `payload.x` JSON for `arkiv_create_entity` (`grp: "haven.game.stepmania"`). Always run BEFORE sealing.',
+          'Validate an unpacked StepMania pack or song directory on disk BEFORE packaging or sealing. '
+          + 'Pass path (unpacked folder, not a .zip file) and optional packName override. '
+          + 'Returns JSON with valid flag, song/chart counts, BPM range, difficulty summary, per-song issues, canonical Haven filename, and <=2048B arkivPayloadX (`grp: "haven.game.stepmania"`). '
+          + 'Next: if valid is true, call stepmania_package_pack; if valid is false, fix the reported issues or acquire a complete release.',
         parameters: {
           path: {
             type: 'string',
-            description: 'Absolute path to the unpacked StepMania pack or song folder.',
+            description: 'Path to the unpacked StepMania pack or song directory (must be an existing directory, not an unextracted archive).',
           },
           packName: {
             type: 'string',
-            description: 'Optional human-readable pack title override.',
+            description: 'Optional human-readable pack title override (defaults to the directory name).',
           },
         },
         output: {
@@ -173,8 +199,17 @@ export function apply(ctx: Context, config: Config): void {
           },
         },
         execute: async (args: { path: string; packName?: string }) => {
-          const target = resolve(String(args.path ?? '').trim())
+          const rawPath = String(args.path ?? '').trim()
+          if (!rawPath) {
+            throw new Error(
+              'stepmania_inspect_pack: path is required — pass the unpacked StepMania pack or song directory path.',
+            )
+          }
+          const target = resolve(rawPath)
           const report = inspectStepmaniaDirectory(target, args.packName)
+          const nextStep = report.valid
+            ? 'Call stepmania_package_pack with sourceDir and outputDir to build the canonical .smpack.zip and compute sha256Plaintext for Tier-1 Arkiv dedup.'
+            : 'Do not package or seal this directory yet — fix the reported issues (missing audio, #BPMS, or playable charts) or acquire a complete pack.'
           return JSON.stringify(
             {
               valid: report.valid,
@@ -190,11 +225,17 @@ export function apply(ctx: Context, config: Config): void {
               difficultySummary: report.difficultySummary,
               issues: report.issues,
               arkivPayloadX: report.arkivExtraPayload,
+              nextStep,
             },
             null,
             2,
           )
         },
+        presentCall: args => ({
+          card: 'generic',
+          title: args?.path ? `Inspect StepMania pack ${basename(String(args.path).trim())}` : 'Inspect StepMania pack',
+          kind: 'read',
+        }),
       }),
     ),
   )
@@ -205,19 +246,22 @@ export function apply(ctx: Context, config: Config): void {
       defineTool({
         name: 'stepmania_package_pack',
         description:
-          'Validate and package a StepMania pack/song directory into a clean, deterministic `{pack}+{scope}+{mode}.smpack.zip` normalized under `<PackFolder>/<SongFolder>/*` so a buyer can unzip directly into StepMania/Etterna `Songs/`. Refuses invalid packs (missing audio or 0 charts). Returns output zip path, byte size, plaintext `sha256_ct`, and `arkivPayloadX`.',
+          'Validate and deterministically package an unpacked StepMania directory into `{pack}+{scope}+{mode}.smpack.zip` normalized under `<PackFolder>/<SongFolder>/*` (ready to unzip into StepMania/Etterna `Songs/`). '
+          + 'Pass sourceDir (unpacked pack folder), outputDir (destination directory), and optional packName override; refuses invalid packs (missing audio, missing #BPMS, or 0 charts). '
+          + 'Returns JSON with archivePath, canonicalFilename, bytes, sha256Plaintext, and arkivPayloadX. '
+          + 'Next: dedup via arkiv_query on sha256_ct = sha256Plaintext, then seal (aol_seal if gated), pin (synapse_pin), and catalog (arkiv_create_entity).',
         parameters: {
           sourceDir: {
             type: 'string',
-            description: 'Path to the unpacked StepMania pack or single-song directory.',
+            description: 'Path to the unpacked StepMania pack or single-song directory to validate and package.',
           },
           outputDir: {
             type: 'string',
-            description: 'Directory where the canonical `.smpack.zip` will be written.',
+            description: 'Destination directory where the canonical `.smpack.zip` archive will be written (created if missing).',
           },
           packName: {
             type: 'string',
-            description: 'Optional pack folder name override.',
+            description: 'Optional pack folder name override (defaults to sourceDir basename).',
           },
         },
         output: {
@@ -227,12 +271,29 @@ export function apply(ctx: Context, config: Config): void {
           },
         },
         execute: async (args: { sourceDir: string; outputDir: string; packName?: string }) => {
-          const src = resolve(String(args.sourceDir ?? '').trim())
-          const outDir = resolve(String(args.outputDir ?? '').trim())
+          const rawSrc = String(args.sourceDir ?? '').trim()
+          const rawOut = String(args.outputDir ?? '').trim()
+          if (!rawSrc) {
+            throw new Error(
+              'stepmania_package_pack: sourceDir is required — pass the unpacked StepMania pack directory (validate with stepmania_inspect_pack first).',
+            )
+          }
+          if (!rawOut) {
+            throw new Error(
+              'stepmania_package_pack: outputDir is required — pass the destination directory where the .smpack.zip archive should be written.',
+            )
+          }
+          const src = resolve(rawSrc)
+          const outDir = resolve(rawOut)
+          if (existsSync(outDir) && !statSync(outDir).isDirectory()) {
+            throw new Error(
+              `stepmania_package_pack: outputDir "${outDir}" is an existing file, not a directory — pass a directory path instead.`,
+            )
+          }
           const report = inspectStepmaniaDirectory(src, args.packName)
           if (!report.valid) {
             throw new Error(
-              `Refusing to package invalid StepMania pack (${report.issues.join('; ') || 'validation failed'})`,
+              `Refusing to package invalid StepMania pack (${report.issues.join('; ') || 'validation failed'}) — run stepmania_inspect_pack to inspect issues and fix missing audio/#BPMS/charts or source another release.`,
             )
           }
 
@@ -264,6 +325,8 @@ export function apply(ctx: Context, config: Config): void {
                 songCount: report.songCount,
                 totalCharts: report.totalCharts,
                 arkivPayloadX: report.arkivExtraPayload,
+                nextStep:
+                  'Run arkiv_query by sha256_ct = sha256Plaintext for Tier-1 dedup; if new, seal archivePath with aol_seal (when gated), pin with synapse_pin, and catalog via arkiv_create_entity using arkivGroup and arkivPayloadX.',
               },
               null,
               2,
@@ -272,6 +335,15 @@ export function apply(ctx: Context, config: Config): void {
             rmSync(stageRoot, { recursive: true, force: true })
           }
         },
+        presentCall: args => ({
+          card: 'generic',
+          title: args?.packName
+            ? `Package StepMania pack "${String(args.packName).trim()}"`
+            : args?.sourceDir
+              ? `Package StepMania pack ${basename(String(args.sourceDir).trim())}`
+              : 'Package StepMania pack',
+          kind: 'execute',
+        }),
       }),
     ),
   )

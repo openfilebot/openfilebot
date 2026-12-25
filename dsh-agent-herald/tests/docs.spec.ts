@@ -201,8 +201,19 @@ describe('agent docs', () => {
   })
 
   it('fails loud on a missing or empty doc', () => {
-    expect(() => loadAgentDoc('soul.md', '/nonexistent-dir')).toThrow('cannot boot without soul.md')
+    expect(() => loadAgentDoc('soul.md', '/nonexistent-dir')).toThrow(/cannot boot without soul\.md.*domainDocPath/)
     expect(() => loadAgentDoc('nope.md')).toThrow('cannot boot without nope.md')
+  })
+
+  it('process and workflow pin instructions align with host-wake pending_verification (no loop polling)', () => {
+    const process = loadAgentDoc('process.md')
+    const workflow = loadAgentDoc('workflow.md')
+    expect(process).toContain('pending_verification')
+    expect(process).toContain('do not poll `synapse_pin_status` in a loop')
+    expect(process).toContain('synapse_list_pins')
+    expect(workflow).toContain('pending_verification')
+    expect(workflow).toContain('do not poll `synapse_pin_status` in a loop')
+    expect(workflow).toContain('synapse_list_pins')
   })
 })
 
@@ -255,6 +266,15 @@ describe('section registration', () => {
     ])
     expect(calls[0]?.text).toContain('You are **Stepper** (stepmania domain), a sovereign release agent.')
     expect(calls[1]?.text).toContain('# Stepper (stepmania domain) — process')
+  })
+
+  it('tags domain even when keeping default Herald agentName', () => {
+    const specialized = agentHerald.specializeAgentText(
+      '# Herald — soul\n\nYou are **Herald**, a sovereign release agent.',
+      { domain: 'music' },
+    )
+    expect(specialized).toContain('# Herald (music domain) — soul')
+    expect(specialized).toContain('You are **Herald** (music domain), a sovereign release agent.')
   })
 })
 

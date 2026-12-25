@@ -100,6 +100,16 @@ export class ExactlyOnceRuntime {
     return this.writes.some(pattern => pattern.test(name))
   }
 
+  /** Whether a read-back commit hook is currently registered for `name`. */
+  hasCheck(name: string): boolean {
+    return this.checks.has(name)
+  }
+
+  /** Sorted list of tool names with an active read-back commit hook (diagnostics). */
+  registeredChecks(): string[] {
+    return [...this.checks.keys()].sort()
+  }
+
   /**
    * Register one tool's commit check, consulted before re-dispatching an
    * exact repeat that follows a non-success.
@@ -148,7 +158,14 @@ export class ExactlyOnceRuntime {
     if (last !== undefined && last.isError) {
       const hook = this.checks.get(exec.name)
       if (hook !== undefined) {
-        const decision = await hook({ args: exec.arguments, callId: String(exec.callId), lastOutcome: last })
+        let decision: Awaited<ReturnType<CheckCommittedFn>>
+        try {
+          decision = await hook({ args: exec.arguments, callId: String(exec.callId), lastOutcome: last })
+        } catch (err: unknown) {
+          // Liveness wins: a transient error inside a read-back hook degrades
+          // cleanly to `unknown` rather than crashing the retry dispatch.
+          decision = { kind: 'unknown', reason: err instanceof Error ? err.message : String(err) }
+        }
         if (decision.kind === 'replay') {
           // The value rides back through registry normalization, which
           // validates it against the tool's output schema and renders it;
@@ -178,7 +195,7 @@ export class ExactlyOnceRuntime {
     this.inFlight.set(key, attempt)
     try {
       const result = await next()
-      const stamped = this.maybeStamp(result, exec.callId)
+      const stamped = this.maybeStamp(result, exec.callId, exec.name)
       this.settled.set(key, { result: cloneJson(stamped), at: this.now() })
       this.outcomes.set(identity, {
         name: exec.name,
@@ -233,18 +250,23 @@ export class ExactlyOnceRuntime {
   }
 
   /**
-   * Stamp ambiguous write errors with an attempt trailer so a retrying
-   * model knows the exact call is ledger-checked first. Successes and
-   * classified failures pass through byte-identical.
+   * Stamp ambiguous write errors with an attempt trailer telling the model
+   * honestly whether this tool has a registered read-back hook or needs a
+   * manual read/status check before retrying. Successes and classified
+   * failures pass through byte-identical.
    */
-  private maybeStamp(result: ToolExecutionResult, callId?: unknown): ToolExecutionResult {
+  private maybeStamp(result: ToolExecutionResult, callId?: unknown, toolName?: string): ToolExecutionResult {
     if (!result.isError) return result
     const code = result.error?.info?.code
     if (code !== undefined && !AMBIGUOUS_CODES.has(code)) return result
     const attemptId = this.formatAttemptId(callId)
+    const hooked = toolName !== undefined && this.checks.has(toolName)
+    const guidance = hooked
+      ? `this write may have committed. Prefer checking read-back status first; retrying "${toolName}" with identical arguments runs its registered read-back hook before re-dispatch.`
+      : `this write may have committed${toolName ? ` and "${toolName}" has no automatic read-back hook` : ''}. Verify state with a read/status tool before retrying; do not blindly resubmit.`
     const trailer: ContentBlock = {
       type: 'text',
-      text: `[exactly-once attempt ${attemptId}: effect state unknown — retrying this exact call is checked against the attempt ledger before re-dispatch.]`,
+      text: `[exactly-once attempt ${attemptId}: effect state unknown — ${guidance}]`,
     }
     return { ...result, content: [...result.content, trailer] }
   }
