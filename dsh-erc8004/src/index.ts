@@ -20,9 +20,17 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 // Type-only: the read-back hook contract (runtime access to the guard stays
 // optional via `ctx.reflect.get`, so this plugin mounts cleanly unguarded).
 import type { CheckContext, CheckDecision } from 'dsh-exactly-once'
-import { buildDefaultCard, Erc8004Backend, ERC8004_ABI, type AgentCard } from './erc8004.ts'
+import {
+  buildDefaultCard,
+  classifyErc8004Error,
+  Erc8004Backend,
+  ERC8004_ABI,
+  parseAgentIdInput,
+  type AgentCard,
+} from './erc8004.ts'
 import type { Erc8004CardStoredEvent, Erc8004RegisteredEvent } from './types.ts'
 
+export { classifyErc8004Error, parseAgentIdInput } from './erc8004.ts'
 export type { AgentCard } from './erc8004.ts'
 export type { Erc8004CardStoredEvent, Erc8004RegisteredEvent } from './types.ts'
 
@@ -196,17 +204,22 @@ export class Erc8004Runtime {
   }
 
   /** Build a spec-compliant agent card for the given owner address. */
-  buildCard(ownerAddress: string, overrides?: Partial<AgentCard>): AgentCard {
+  buildCard(
+    ownerAddress: string,
+    overrides?: Partial<AgentCard> & { mcpEndpoint?: string | undefined; filename?: string | undefined },
+  ): AgentCard {
+    const { mcpEndpoint, filename: _filename, ...cardOverrides } = overrides ?? {}
+    const effectiveMcp = mcpEndpoint !== undefined ? mcpEndpoint : this._mcpEndpoint
     const base = buildDefaultCard({
       ownerAddress,
       ...(this._agentName !== undefined ? { name: this._agentName } : {}),
       ...(this._agentDescription !== undefined ? { description: this._agentDescription } : {}),
       ...(this._image !== undefined ? { image: this._image } : {}),
-      ...(this._mcpEndpoint !== undefined ? { mcpEndpoint: this._mcpEndpoint } : {}),
+      ...(effectiveMcp !== undefined ? { mcpEndpoint: effectiveMcp } : {}),
       chainId: this._chainId,
     })
     if (!overrides) return base
-    return { ...base, ...overrides, endpoints: (overrides.endpoints as any) ?? base.endpoints }
+    return { ...base, ...cardOverrides, endpoints: (cardOverrides.endpoints as any) ?? base.endpoints }
   }
 
   /** Store card JSON on Filecoin via ctx.synapse and return CID + ipfs:// tokenURI. Emits erc8004/card-stored. */
@@ -215,7 +228,9 @@ export class Erc8004Runtime {
       | { store?: (data: Uint8Array) => Promise<{ cid: string; pieceCid?: string | undefined }> }
       | undefined
     if (!synapse?.store) {
-      throw new Error('dsh-erc8004: ctx.synapse not mounted — install dsh-storage-synapse for Filecoin Pin (PDP proofs). Card built but not pinned.')
+      throw new Error(
+        'dsh-erc8004: ctx.synapse not mounted — install dsh-storage-synapse for Filecoin Pin (PDP proofs), or pass an existing ipfs:// tokenUri to erc8004_register. Card built but not pinned.',
+      )
     }
     const data = new TextEncoder().encode(JSON.stringify(card, null, 2))
     const { cid, pieceCid } = await synapse.store(data)
@@ -315,7 +330,7 @@ export class Erc8004Runtime {
   async checkRegister(input: unknown): Promise<CheckDecision> {
     this.hook()
     const args = (input ?? {}) as {
-      tokenUri?: unknown; name?: unknown; description?: unknown; mcpEndpoint?: unknown; filename?: unknown
+      tokenUri?: unknown; name?: unknown; description?: unknown; mcpEndpoint?: unknown; image?: unknown; filename?: unknown
     }
     if (typeof args.tokenUri === 'string' && args.tokenUri !== '') {
       return await this.checkTokenUri(args.tokenUri)
@@ -327,6 +342,7 @@ export class Erc8004Runtime {
       if (typeof args.name === 'string') overrides['name'] = args.name
       if (typeof args.description === 'string') overrides['description'] = args.description
       if (typeof args.mcpEndpoint === 'string') overrides['mcpEndpoint'] = args.mcpEndpoint
+      if (typeof args.image === 'string') overrides['image'] = args.image
       const card = this.buildCard(owner, overrides as never)
       const filename = typeof args.filename === 'string' ? args.filename : 'agent-card.json'
       const record = this.attempts.get(cardKeyFor(card, filename))
@@ -450,7 +466,7 @@ export class Erc8004Runtime {
       try {
         const decision = treasury.authorize('storage', ESTIMATED_GAS_COST_USDC)
         if (decision && decision.authorized === false) {
-          throw new Error(`treasury blocked register: ${decision.reason ?? decision.code ?? 'insufficient funds'}`)
+          throw new Error(`treasury blocked register: ${decision.reason ?? decision.code ?? 'insufficient funds'} — inspect treasury status/budget before retrying`)
         }
       } catch (e) {
         if ((e as Error).message.includes('treasury blocked')) throw e
@@ -469,53 +485,62 @@ export class Erc8004Runtime {
     })
 
     // Prepare EIP-1559 transaction request (nonce, gas, fee caps) via publicClient
-    const nonce = await publicClient.getTransactionCount({ address: owner as `0x${string}` })
-    const gas = await publicClient.estimateGas({ account: owner as `0x${string}`, to: this._identityRegistry, data }).catch(() => 200_000n)
-    const MIN_PRIORITY_FEE = 100_000_000n // 0.1 gwei floor so post-merge blocks include promptly
-    let maxFeePerGas: bigint | undefined
-    let maxPriorityFeePerGas: bigint | undefined
-    if (typeof publicClient.estimateFeesPerGas === 'function') {
-      try {
-        const fees = await publicClient.estimateFeesPerGas()
-        if (typeof fees?.maxFeePerGas === 'bigint') {
-          const tip = typeof fees.maxPriorityFeePerGas === 'bigint' && fees.maxPriorityFeePerGas > MIN_PRIORITY_FEE
-            ? fees.maxPriorityFeePerGas
-            : MIN_PRIORITY_FEE
-          maxPriorityFeePerGas = tip
-          maxFeePerGas = fees.maxFeePerGas > tip ? fees.maxFeePerGas : fees.maxFeePerGas + tip
-        }
-      } catch {}
-    }
-    if (maxFeePerGas === undefined || maxPriorityFeePerGas === undefined) {
-      try {
-        const base = await publicClient.getGasPrice()
-        const tip = typeof publicClient.estimateMaxPriorityFeePerGas === 'function'
-          ? await publicClient.estimateMaxPriorityFeePerGas().catch(() => MIN_PRIORITY_FEE)
-          : MIN_PRIORITY_FEE
-        maxPriorityFeePerGas = tip > MIN_PRIORITY_FEE ? tip : MIN_PRIORITY_FEE
-        maxFeePerGas = base * 2n + maxPriorityFeePerGas
-      } catch {
-        maxPriorityFeePerGas = MIN_PRIORITY_FEE
-        maxFeePerGas = 2_000_000_000n // 2 gwei conservative fallback when RPC fee queries fail
+    let hash: `0x${string}`
+    try {
+      const nonce = await publicClient.getTransactionCount({ address: owner as `0x${string}` })
+      const gas = await publicClient.estimateGas({ account: owner as `0x${string}`, to: this._identityRegistry, data }).catch(() => 200_000n)
+      const MIN_PRIORITY_FEE = 100_000_000n // 0.1 gwei floor so post-merge blocks include promptly
+      let maxFeePerGas: bigint | undefined
+      let maxPriorityFeePerGas: bigint | undefined
+      if (typeof publicClient.estimateFeesPerGas === 'function') {
+        try {
+          const fees = await publicClient.estimateFeesPerGas()
+          if (typeof fees?.maxFeePerGas === 'bigint') {
+            const tip = typeof fees.maxPriorityFeePerGas === 'bigint' && fees.maxPriorityFeePerGas > MIN_PRIORITY_FEE
+              ? fees.maxPriorityFeePerGas
+              : MIN_PRIORITY_FEE
+            maxPriorityFeePerGas = tip
+            maxFeePerGas = fees.maxFeePerGas > tip ? fees.maxFeePerGas : fees.maxFeePerGas + tip
+          }
+        } catch {}
       }
-    }
+      if (maxFeePerGas === undefined || maxPriorityFeePerGas === undefined) {
+        try {
+          const base = await publicClient.getGasPrice()
+          const tip = typeof publicClient.estimateMaxPriorityFeePerGas === 'function'
+            ? await publicClient.estimateMaxPriorityFeePerGas().catch(() => MIN_PRIORITY_FEE)
+            : MIN_PRIORITY_FEE
+          maxPriorityFeePerGas = tip > MIN_PRIORITY_FEE ? tip : MIN_PRIORITY_FEE
+          maxFeePerGas = base * 2n + maxPriorityFeePerGas
+        } catch {
+          maxPriorityFeePerGas = MIN_PRIORITY_FEE
+          maxFeePerGas = 2_000_000_000n // 2 gwei conservative fallback when RPC fee queries fail
+        }
+      }
 
-    const tx = {
-      to: this._identityRegistry as `0x${string}`,
-      data,
-      nonce,
-      gas,
-      maxFeePerGas,
-      maxPriorityFeePerGas,
-      chainId: this._chainId,
-      type: 'eip1559' as const,
-    }
+      const tx = {
+        to: this._identityRegistry as `0x${string}`,
+        data,
+        nonce,
+        gas,
+        maxFeePerGas,
+        maxPriorityFeePerGas,
+        chainId: this._chainId,
+        type: 'eip1559' as const,
+      }
 
-    const serializedUnsigned = serializeTransaction(tx as any)
-    const { signature } = await walletSeam.signTransaction(this.wallet, serializedUnsigned)
-    const signedRaw = await assembleSignedTransaction(tx, signature as string)
-    // wallet returns signed transaction hex (or OWS RSV assembled above) — send via publicClient
-    const hash: `0x${string}` = await publicClient.sendRawTransaction({ serializedTransaction: signedRaw })
+      const serializedUnsigned = serializeTransaction(tx as any)
+      const { signature } = await walletSeam.signTransaction(this.wallet, serializedUnsigned)
+      const signedRaw = await assembleSignedTransaction(tx, signature as string)
+      // wallet returns signed transaction hex (or OWS RSV assembled above) — send via publicClient
+      hash = await publicClient.sendRawTransaction({ serializedTransaction: signedRaw })
+    } catch (error) {
+      throw classifyErc8004Error(
+        'register',
+        { chainId: this._chainId, identityRegistry: this._identityRegistry, owner },
+        error,
+      )
+    }
 
     const key = `uri:${tokenUri}`
     let record = prior ?? this.attempts.get(key)
@@ -595,7 +620,7 @@ export class Erc8004Runtime {
   }
 
   /** Full flow: build card → store on Filecoin (via synapse) → register on Ethereum Sepolia (via wallet). */
-  async registerAgent(overrides?: Partial<AgentCard> & { filename?: string | undefined }): Promise<{ card: AgentCard; cid: string; tokenUri: string; agentId: string; txHash: `0x${string}`; pieceCid?: string | undefined }> {
+  async registerAgent(overrides?: Partial<AgentCard> & { mcpEndpoint?: string | undefined; filename?: string | undefined }): Promise<{ card: AgentCard; cid: string; tokenUri: string; agentId: string; txHash: `0x${string}`; pieceCid?: string | undefined }> {
     this.hook()
     const walletSeam: any = (this.ctx as any).wallet
     if (!walletSeam?.address) throw new Error('dsh-erc8004: ctx.wallet not mounted')
@@ -690,6 +715,20 @@ const CARD_SCHEMA = {
   },
 } as const
 
+/** Validate a caller-supplied `tokenUri` before spending gas on-chain. */
+function validateTokenUri(raw: string): string {
+  const trimmed = raw.trim()
+  if (trimmed === '') {
+    throw new Error('dsh-erc8004: tokenUri cannot be empty — pass "ipfs://<cid>/agent-card.json" or omit tokenUri to build and pin a card automatically')
+  }
+  if (!/^(ipfs|https?|ar|data):/i.test(trimmed)) {
+    throw new Error(
+      `dsh-erc8004: tokenUri must include a URI scheme such as "ipfs://<cid>/agent-card.json" or "https://..." (got ${JSON.stringify(raw)} — prefix a bare CID with "ipfs://")`,
+    )
+  }
+  return trimmed
+}
+
 export function apply(ctx: Context, config: Config): void {
   const runtime = new Erc8004Runtime(ctx, config.wallet, {
     baseRpcUrl: config.baseRpcUrl,
@@ -712,26 +751,48 @@ export function apply(ctx: Context, config: Config): void {
       defineTool({
         name: 'erc8004_build_card',
         description:
-          'Build an ERC-8004 registration-v1 agent card (type/name/description/endpoints/supportedTrust) for the agent wallet. Returns the card JSON. The agentWallet endpoint is eip155:chainId:address derived live via ctx.wallet.',
+          'Preview an ERC-8004 registration-v1 agent card JSON for the configured agent wallet without pinning or spending gas. '
+          + 'Pass optional name, description, mcpEndpoint, or image overrides (defaults come from config and live wallet address eip155:<chainId>:<address>). '
+          + 'Returns the spec-compliant AgentCard JSON. '
+          + 'Next: call erc8004_register with the same overrides to pin to Filecoin and mint the on-chain identity NFT.',
         parameters: {
-          name: { type: 'string', description: 'Agent name override (default from config agentName)' },
-          description: { type: 'string', description: 'Agent description override' },
-          mcpEndpoint: { type: 'string', description: 'MCP endpoint URL override' },
-          image: { type: 'string', description: 'Avatar/logo URL override' },
+          name: { type: 'string', description: 'Optional agent display name override (defaults to config agentName).' },
+          description: { type: 'string', description: 'Optional agent description override.' },
+          mcpEndpoint: { type: 'string', description: 'Optional MCP endpoint URL override.' },
+          image: { type: 'string', description: 'Optional avatar/logo URL override.' },
         },
-        output: { schema: CARD_SCHEMA as any, render: (_a: unknown, v: unknown) => [{ type: 'text', text: JSON.stringify(v, null, 2) }] },
+        output: {
+          schema: CARD_SCHEMA as any,
+          render: (_a: unknown, v: unknown) => {
+            const card = v as AgentCard
+            const walletEp = card.endpoints?.find(e => e.name === 'agentWallet')?.endpoint ?? `chain ${config.chainId}`
+            return [
+              { type: 'text', text: JSON.stringify(v, null, 2) },
+              {
+                type: 'text',
+                text: `Preview only (not pinned or registered on-chain): "${card.name}" (${walletEp}). Next: call erc8004_register to pin to Filecoin and mint on registry ${config.identityRegistry}.`,
+              },
+            ]
+          },
+        },
         async execute(args: { name?: string | undefined; description?: string | undefined; mcpEndpoint?: string | undefined; image?: string | undefined }): Promise<any> {
           const walletSeam: any = (ctx as any).wallet
+          if (typeof walletSeam?.address !== 'function') {
+            throw new Error('dsh-erc8004: ctx.wallet is not mounted — load dsh-wallet before building an agent card')
+          }
+          if (args.mcpEndpoint !== undefined && args.mcpEndpoint.trim() === '') {
+            throw new Error('dsh-erc8004: mcpEndpoint must be a non-empty URL when provided')
+          }
+          if (args.image !== undefined && args.image.trim() === '') {
+            throw new Error('dsh-erc8004: image must be a non-empty URL when provided')
+          }
           const owner = await walletSeam.address(config.wallet)
           return runtime.buildCard(owner, {
             ...(args.name !== undefined ? { name: args.name } : {}),
             ...(args.description !== undefined ? { description: args.description } : {}),
             ...(args.image !== undefined ? { image: args.image } : {}),
-            ...(args.mcpEndpoint !== undefined ? { endpoints: [
-              { name: 'MCP', endpoint: args.mcpEndpoint, version: '1.0.0', capabilities: { tools: [{ name: 'xmtp', description: 'XMTP messaging' }] } },
-              { name: 'agentWallet', endpoint: `eip155:${config.chainId}:${owner}` },
-            ] } : {}),
-          } as any)
+            ...(args.mcpEndpoint !== undefined ? { mcpEndpoint: args.mcpEndpoint.trim() } : {}),
+          })
         },
         presentCall: () => ({ card: 'generic', title: 'Build ERC-8004 agent card', kind: 'read' }),
       }),
@@ -743,27 +804,43 @@ export function apply(ctx: Context, config: Config): void {
       defineTool({
         name: 'erc8004_register',
         description:
-          'Register the agent on the ERC-8004 Identity Registry (Ethereum Sepolia 0x8004...BD9e): build card → pin to Filecoin via ctx.synapse (PDP proofs) → register(string tokenURI) via ctx.wallet signTransaction + treasury (sign-only, ~0.001 ETH gas). Provide custom tokenUri to skip build+pin and register directly. Returns agentId (tokenId), tokenUri ipfs://<cid>/agent-card.json, txHash, and Filecoin CIDs.',
+          'Register the agent on the ERC-8004 Identity Registry: builds the agent card, pins it to Filecoin (via ctx.synapse), and mints the on-chain identity NFT on chain ' + `${config.chainId}. `
+          + 'Pass optional card overrides (name, description, mcpEndpoint, image, filename), OR pass an existing tokenUri (ipfs://<cid>/agent-card.json) to skip build+pin and register directly. '
+          + 'Returns { agentId, tokenUri, txHash, cid, pieceCid? }; safe to retry after timeouts (the attempt ledger resolves prior broadcasts before re-sending). '
+          + 'Next: verify registration on-chain with erc8004_token_uri or erc8004_owner_of; if gas/funds fail, check get_balances / wallet_info.',
         parameters: {
-          tokenUri: { type: 'string', description: 'Existing ipfs://<cid>/agent-card.json to register directly (skips build+pin)' },
-          name: { type: 'string', description: 'Agent name override for the built card' },
-          description: { type: 'string', description: 'Agent description override' },
-          mcpEndpoint: { type: 'string', description: 'MCP endpoint override' },
-          filename: { type: 'string', description: 'Card filename for tokenUri (default agent-card.json)' },
+          tokenUri: { type: 'string', description: 'Optional existing URI (e.g. "ipfs://<cid>/agent-card.json") to register directly without building or pinning.' },
+          name: { type: 'string', description: 'Optional agent display name override when building a new card.' },
+          description: { type: 'string', description: 'Optional agent description override when building a new card.' },
+          mcpEndpoint: { type: 'string', description: 'Optional MCP endpoint URL override when building a new card.' },
+          image: { type: 'string', description: 'Optional avatar/logo URL override when building a new card.' },
+          filename: { type: 'string', description: 'Optional card filename appended to ipfs://<cid>/ (default "agent-card.json").' },
         },
-        output: { schema: REGISTER_RESULT_SCHEMA, render: (_a: unknown, v: unknown) => [{ type: 'text', text: `Agent ${(v as any).agentId} registered: ${(v as any).tokenUri} tx ${(v as any).txHash} (CID ${(v as any).cid})` }] },
-        async execute(args: { tokenUri?: string | undefined; name?: string | undefined; description?: string | undefined; mcpEndpoint?: string | undefined; filename?: string | undefined }): Promise<any> {
+        output: {
+          schema: REGISTER_RESULT_SCHEMA,
+          render: (_a: unknown, v: unknown) => {
+            const res = v as { agentId: string; tokenUri: string; txHash: string; cid: string; pieceCid?: string }
+            const piece = res.pieceCid ? `, piece ${res.pieceCid}` : ''
+            return [{
+              type: 'text',
+              text: `Agent ${res.agentId} registered on chain ${config.chainId} (${config.identityRegistry}): ${res.tokenUri} tx ${res.txHash} (CID ${res.cid}${piece})\nNext: verify on-chain with erc8004_token_uri or erc8004_owner_of (agentId "${res.agentId}").`,
+            }]
+          },
+        },
+        async execute(args: { tokenUri?: string | undefined; name?: string | undefined; description?: string | undefined; mcpEndpoint?: string | undefined; image?: string | undefined; filename?: string | undefined }): Promise<any> {
           if (args.tokenUri !== undefined) {
-            const { agentId, txHash } = await runtime.register(args.tokenUri)
-            const cid = args.tokenUri.replace('ipfs://', '').split('/')[0] ?? ''
-            return { agentId, tokenUri: args.tokenUri, txHash, cid }
+            const tokenUri = validateTokenUri(args.tokenUri)
+            const { agentId, txHash } = await runtime.register(tokenUri)
+            const cid = tokenUri.replace('ipfs://', '').split('/')[0] ?? ''
+            return { agentId, tokenUri, txHash, cid }
           }
-          const overrides: any = {}
-          if (args.name !== undefined) overrides.name = args.name
-          if (args.description !== undefined) overrides.description = args.description
-          if (args.mcpEndpoint !== undefined) overrides.mcpEndpoint = args.mcpEndpoint
-          if (args.filename !== undefined) overrides.filename = args.filename
-          const res = await runtime.registerAgent(overrides)
+          const overrides: Record<string, unknown> = {}
+          if (args.name !== undefined) overrides['name'] = args.name
+          if (args.description !== undefined) overrides['description'] = args.description
+          if (args.mcpEndpoint !== undefined) overrides['mcpEndpoint'] = args.mcpEndpoint
+          if (args.image !== undefined) overrides['image'] = args.image
+          if (args.filename !== undefined) overrides['filename'] = args.filename
+          const res = await runtime.registerAgent(overrides as never)
           return { agentId: res.agentId, tokenUri: res.tokenUri, txHash: res.txHash, cid: res.cid, ...(res.pieceCid !== undefined ? { pieceCid: res.pieceCid } : {}) }
         },
         presentCall: args => ({ card: 'generic', title: args.tokenUri ? `Register ERC-8004 ${args.tokenUri}` : 'Register ERC-8004 agent (Filecoin Pin + Ethereum Sepolia)', kind: 'execute' }),
@@ -775,13 +852,27 @@ export function apply(ctx: Context, config: Config): void {
     ctx.tools.register(
       defineTool({
         name: 'erc8004_token_uri',
-        description: 'Read the ERC-8004 tokenURI for an agentId (tokenId) via Ethereum Sepolia call tokenURI(uint256). Verifies on-chain registration.',
+        description:
+          'Read the on-chain tokenURI for an ERC-8004 agentId (read-only, no gas). '
+          + 'Pass agentId as a non-negative decimal string (e.g. "398", from erc8004_register — no "#" prefix). '
+          + 'Returns the registered agent card URI (e.g. ipfs://<cid>/agent-card.json). '
+          + 'Next: confirm ownership with erc8004_owner_of.',
         parameters: {
-          agentId: { type: 'string', required: true, description: 'Agent tokenId decimal string (from erc8004_register)' },
+          agentId: { type: 'string', required: true, description: 'Non-negative decimal ERC-8004 tokenId string (e.g. "398", without "#").' },
         },
-        output: { schema: { type: 'string' }, render(_a: unknown, v: string) { return [{ type: 'text', text: v }] as never } },
+        output: {
+          schema: { type: 'string' },
+          render(a: unknown, v: string) {
+            const id = (a as { agentId?: string } | undefined)?.agentId ?? '?'
+            return [
+              { type: 'text', text: v },
+              { type: 'text', text: `ERC-8004 agent #${id} tokenURI on chain ${config.chainId}. Next: check owning wallet with erc8004_owner_of({ agentId: "${id}" }).` },
+            ] as never
+          },
+        },
         async execute(args: { agentId: string }): Promise<string> {
-          return runtime.tokenURI(args.agentId)
+          const parsed = parseAgentIdInput(args.agentId)
+          return runtime.tokenURI(parsed.toString())
         },
         presentCall: args => ({ card: 'generic', title: `ERC-8004 tokenURI #${args.agentId}`, kind: 'read' }),
       }),
@@ -792,13 +883,27 @@ export function apply(ctx: Context, config: Config): void {
     ctx.tools.register(
       defineTool({
         name: 'erc8004_owner_of',
-        description: 'Read ownerOf for an ERC-8004 agentId on Ethereum Sepolia.',
+        description:
+          'Read the owning 0x wallet address for an ERC-8004 agentId on-chain (read-only, no gas). '
+          + 'Pass agentId as a non-negative decimal string (e.g. "398", without "#"). '
+          + 'Returns the 0x owner address. '
+          + 'Next: inspect the registered card URI with erc8004_token_uri or compare against wallet_info.',
         parameters: {
-          agentId: { type: 'string', required: true, description: 'Agent tokenId decimal string' },
+          agentId: { type: 'string', required: true, description: 'Non-negative decimal ERC-8004 tokenId string (e.g. "398", without "#").' },
         },
-        output: { schema: { type: 'string' }, render(_a: unknown, v: string) { return [{ type: 'text', text: v }] as never } },
+        output: {
+          schema: { type: 'string' },
+          render(a: unknown, v: string) {
+            const id = (a as { agentId?: string } | undefined)?.agentId ?? '?'
+            return [
+              { type: 'text', text: v },
+              { type: 'text', text: `ERC-8004 agent #${id} owner on chain ${config.chainId} (${config.identityRegistry}). Next: read card URI with erc8004_token_uri({ agentId: "${id}" }).` },
+            ] as never
+          },
+        },
         async execute(args: { agentId: string }): Promise<string> {
-          return runtime.ownerOf(args.agentId)
+          const parsed = parseAgentIdInput(args.agentId)
+          return runtime.ownerOf(parsed.toString())
         },
         presentCall: args => ({ card: 'generic', title: `ERC-8004 ownerOf #${args.agentId}`, kind: 'read' }),
       }),

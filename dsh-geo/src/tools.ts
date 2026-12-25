@@ -25,6 +25,7 @@ import {
   type GeoEditValueType,
   type GeoEntityBuilder,
   type GeoGqlParamScalar,
+  GeoPaymentRequiredError,
   GeoQueryRefusalError,
   type GeoRateLimitInfo,
   type GeoReadScope,
@@ -171,6 +172,23 @@ export function checkContribution(args: GeoArgs): void {
   }
 }
 
+function checkHexIdField(field: string, value: string | undefined, guidance: string): void {
+  if (value === undefined) return
+  const trimmed = value.trim()
+  if (trimmed === '' || !isValidHexId(trimmed)) {
+    invalid(`invalid \`${field}\` ${JSON.stringify(value)} (expected a 32-hex Geo ID) — ${guidance}`)
+  }
+}
+
+function checkHexIdList(field: string, values: string[] | undefined, guidance: string): void {
+  if (!values?.length) return
+  for (const v of values) {
+    if (typeof v !== 'string' || !isValidHexId(v.trim())) {
+      invalid(`invalid entry in \`${field}\` ${JSON.stringify(v)} (expected 32-hex Geo IDs) — ${guidance}`)
+    }
+  }
+}
+
 /** Validate view arguments, read-only posture, and the owner-approval gate before network calls. */
 export function checkViewArgs(
   view: GeoView,
@@ -183,6 +201,20 @@ export function checkViewArgs(
       'this connection is read-only (allowWrites: false). Use view="spaces", "topics", "search", "entities", "query", "bounties", "schema", or "proposals".',
     )
   }
+  if (args.limit !== undefined && (!Number.isInteger(args.limit) || args.limit <= 0)) {
+    invalid(`\`limit\` must be a positive integer, got ${JSON.stringify(args.limit)}`)
+  }
+  checkHexIdField('spaceId', args.spaceId, 'discover 32-hex spaceIds via view="spaces" with `query`')
+  checkHexIdList('spaceIds', args.spaceIds, 'discover 32-hex spaceIds via view="spaces" with `query`')
+  checkHexIdField('topicId', args.topicId, 'discover 32-hex topicIds via view="topics" with `query`')
+  checkHexIdField('perspectiveId', args.perspectiveId, 'list valid perspectiveIds via view="topics" without `query`')
+  checkHexIdField('branchId', args.branchId, 'create or inspect a branch with view="branch" to get its 32-hex branchId')
+  checkHexIdField('proposalId', args.proposalId, 'list 32-hex proposalIds via view="proposals" with `spaceId`')
+  checkHexIdField('entityId', args.entityId, 'find 32-hex entityIds via view="search" first')
+  checkHexIdList('entityIds', args.entityIds, 'find 32-hex entityIds via view="search" first')
+  checkHexIdField('typeId', args.typeId, 'inspect 32-hex typeIds via view="schema" (or pass a type name in `type`)')
+  checkHexIdList('typeIds', args.typeIds, 'inspect 32-hex typeIds via view="schema"')
+
   switch (view) {
     case 'overview':
     case 'spaces':
@@ -656,6 +688,12 @@ export function filterSchema(schema: GeoSpaceSchema, typeFilter?: string): Recor
     query: typeFilter,
     types: matchedTypes,
     properties: matchedProps,
+    ...(matchedTypes.length === 0 && schema.types.length > 0
+      ? {
+          note: `No type matched "${typeFilter}" in this space. Pick from availableTypesSample or omit \`type\` to inspect the space schema.`,
+          availableTypesSample: schema.types.slice(0, 15).map((t) => ({ id: t.id, name: t.name })),
+        }
+      : {}),
   }
 }
 
@@ -1101,10 +1139,45 @@ export async function executeGeoView(view: GeoView, args: GeoArgs, deps: GeoExec
         ),
       })
     }
+    if (err instanceof GeoPaymentRequiredError || (err instanceof GeoRelayError && err.status === 402)) {
+      const baseMsg = scrubSecret(err instanceof Error ? err.message : String(err), activeSecret)
+      throw new GeoRelayError(402, 'payment_required', {
+        message: `Geo query allotment exhausted (402 Payment Required) on view="${view}": ${baseMsg} — top up credits at https://geobrowser.io/settings/billing or configure wallet + x402MaxUsd > 0 for automatic Base Mainnet USDC x402 top-ups`,
+      })
+    }
     if (err instanceof GeoRelayError) {
       if (err.status === 401) {
         throw new GeoRelayError(401, err.code, {
           message: 'Geo key rejected (401): missing, revoked, or expired — mint a key at https://geobrowser.io/settings/agents and bind it to tokenRef',
+        })
+      }
+      if (err.status === 403) {
+        throw new GeoRelayError(403, err.code, {
+          message: scrubSecret(
+            `Geo access denied (403 Forbidden) on view="${view}": ${err.message} — verify tokenRef permissions for this workspace/branch or author on a personal branch via view="branch"`,
+            activeSecret,
+          ),
+        })
+      }
+      if (err.status === 404) {
+        throw new GeoRelayError(404, err.code, {
+          ...(err.field ? { field: err.field } : {}),
+          message: scrubSecret(
+            `Geo resource not found (404) on view="${view}": ${err.message} — verify 32-hex IDs via view="spaces", "topics", "search", or "proposals" (never guess hex IDs)`,
+            activeSecret,
+          ),
+        })
+      }
+      if (err.status === 429) {
+        const waitHint = err.retryAfterMs !== undefined
+          ? ` (retry after ${Math.max(1, Math.ceil(err.retryAfterMs / 1000))}s)`
+          : ''
+        const authHint = !activeSecret
+          ? ' — bind GEO_AGENT_TOKEN (tokenRef) to leave the anonymous rate-limit bucket'
+          : ' — back off before retrying'
+        throw new GeoRelayError(429, err.code, {
+          ...(err.retryAfterMs !== undefined ? { retryAfterMs: err.retryAfterMs } : {}),
+          message: scrubSecret(`Geo rate limit reached (429) on view="${view}"${waitHint}: ${err.message}${authHint}`, activeSecret),
         })
       }
       throw new GeoRelayError(err.status, err.code, {
@@ -1114,7 +1187,14 @@ export async function executeGeoView(view: GeoView, args: GeoArgs, deps: GeoExec
       })
     }
     if (err instanceof Error) {
-      err.message = scrubSecret(err.message, activeSecret)
+      const cleaned = scrubSecret(err.message, activeSecret)
+      if (/abort|timeout|fetch failed|econnrefused|enotfound|etimedout/i.test(cleaned) || err.name === 'AbortError') {
+        throw new Error(
+          `dsh-geo: network/timeout talking to Geo Relay (${geo.relayUrl}) on view="${view}" (${cleaned}) — retry shortly or check relayUrl/timeoutMs`,
+          { cause: err },
+        )
+      }
+      err.message = cleaned
     }
     throw err
   }
@@ -1128,26 +1208,38 @@ export function clip(text: string, max: number): string {
 
 const json = (v: unknown): string => (typeof v === 'string' ? v : JSON.stringify(v, null, 1))
 
-/** "More:" line naming the next view worth opening. */
-export function hint(view: GeoView): string {
+/** "More:" line naming the next view worth opening (respects read-only mode when `allowWrites` is false). */
+export function hint(view: GeoView, allowWrites = true): string {
   switch (view) {
     case 'overview':
-      return 'More: view="spaces" (query) or view="topics" (query) to discover spaceIds, view="search" (query) to find entities, view="schema" (spaceId,type) before editing.'
+      return 'More: view="spaces" (query) or view="topics" (query) to discover spaceIds, view="search" (query) to find entities, view="schema" (spaceId,type) to inspect types.'
     case 'spaces':
-      return 'More: view="schema" (spaceId,type) to inspect types/properties, view="search" (query,spaceIds) to find entities, or view="branch" (spaceId,name) to contribute.'
+      return allowWrites
+        ? 'More: view="schema" (spaceId,type) to inspect types/properties, view="search" (query,spaceIds) to find entities, or view="branch" (spaceId,name) to contribute.'
+        : 'More: view="schema" (spaceId,type) to inspect types/properties, view="search" (query,spaceIds) to find entities, or view="proposals" (spaceId) to inspect open proposals.'
     case 'topics':
       return 'More: view="topics" (topicId) for primarySpaceId & competing candidate spaces, view="schema" (topicId,type) for schema, or view="search" (query,topicId).'
     case 'search':
-      return 'More: view="entities" (entities:[{entityId,spaceId}] or entityIds+spaceId) to hydrate hits; reuse existing 32-hex ids instead of creating duplicates. view="query" for ISO GQL/GeoQL.'
+      return allowWrites
+        ? 'More: view="entities" (entities:[{entityId,spaceId}] or entityIds+spaceId) to hydrate hits; reuse existing 32-hex ids instead of creating duplicates. view="query" for ISO GQL/GeoQL.'
+        : 'More: view="entities" (entities:[{entityId,spaceId}] or entityIds+spaceId) to hydrate hits, or view="query" for ISO GQL/GeoQL.'
     case 'entities':
     case 'query':
-      return 'More: view="schema" (spaceId,type) for a space\'s property ids, view="branch" (spaceId,name) to start a personal draft branch.'
+      return allowWrites
+        ? 'More: view="schema" (spaceId,type) for a space\'s property ids, view="branch" (spaceId,name) to start a personal draft branch.'
+        : 'More: view="schema" (spaceId,type) for a space\'s property ids, view="search" (query,spaceIds) to find related entities, or view="proposals" (spaceId).'
     case 'bounties':
-      return 'More: open https://geobrowser.io/bounties/<bountyId>/brief.md for a brief; view="branch" (spaceId,name) to fork its target space.'
+      return allowWrites
+        ? 'More: open https://geobrowser.io/bounties/<bountyId>/brief.md for a brief; view="branch" (spaceId,name) to fork its target space.'
+        : 'More: open https://geobrowser.io/bounties/<bountyId>/brief.md for a brief; view="spaces" (spaceId) or view="schema" (spaceId) to inspect its target space (writes disabled).'
     case 'schema':
-      return 'More: view="branch" (spaceId,name) to fork a personal draft branch, then view="edit" (branchId,edit) with a geo-edit/v1 document.'
+      return allowWrites
+        ? 'More: view="branch" (spaceId,name) to fork a personal draft branch, then view="edit" (branchId,edit) with a geo-edit/v1 document.'
+        : 'More: view="entities" (spaceId,typeId) to list typed entities in this space, or view="query" for ISO GQL.'
     case 'proposals':
-      return 'More: view="proposals" (proposalId) to inspect status, review notes, and diff; patch the branch with view="edit" if changes were requested.'
+      return allowWrites
+        ? 'More: view="proposals" (proposalId) to inspect status, review notes, and diff; patch the branch with view="edit" if changes were requested.'
+        : 'More: view="proposals" (proposalId) to inspect status, review notes, and diff.'
     case 'branch':
       return 'More: view="edit" (branchId, edit) using geo-edit/v1. New entities use "$handle" keys; search first and reuse existing 32-hex ids.'
     case 'edit':
@@ -1173,8 +1265,62 @@ function formatCreditsUsd(billing: Record<string, unknown> | null | undefined): 
   return `$${(totalUnits / unitsPerUsd).toFixed(2)} (${totalUnits.toLocaleString('en-US')} allotment units)`
 }
 
+function statusPrefixForView(view: GeoView, first: unknown, allowWrites: boolean): string | undefined {
+  if (first === null || typeof first !== 'object' || Array.isArray(first)) return undefined
+  const obj = first as Record<string, unknown>
+
+  if (view === 'search' && Array.isArray(obj.results) && obj.results.length === 0) {
+    const q = typeof obj.query === 'string' ? ` "${obj.query}"` : ''
+    const contrib = allowWrites ? ', or use view="contribute" to add a missing entity' : ''
+    return `No Geo entities matched${q}. Try broader keywords, mode:"bm25" / "typeahead", or remove spaceId/typeId filters${contrib}.`
+  }
+  if (view === 'spaces') {
+    const directSpaces = Array.isArray(obj.spaces) ? obj.spaces : undefined
+    const publicObj = obj.publicSpaces as { spaces?: unknown[] } | undefined
+    const publicSpaces = Array.isArray(publicObj?.spaces) ? publicObj.spaces : undefined
+    if (directSpaces && directSpaces.length === 0) {
+      return 'No Geo spaces matched that query. Try shorter keywords or omit `query` to browse public spaces.'
+    }
+    if (publicSpaces && publicSpaces.length === 0) {
+      return 'No public Geo spaces returned.'
+    }
+  }
+  if (view === 'topics') {
+    const topicsObj = obj.topics as { topics?: unknown[] } | unknown[] | undefined
+    const list = Array.isArray(topicsObj) ? topicsObj : Array.isArray(topicsObj?.topics) ? topicsObj.topics : undefined
+    if (list && list.length === 0) {
+      return 'No Geo topics matched. Omit `query` to browse available topics and perspectives.'
+    }
+  }
+  if (view === 'proposals') {
+    const list = Array.isArray(obj.proposals) ? obj.proposals : undefined
+    if (list && list.length === 0) {
+      return 'No Geo proposals matched. Omit `status` or check another `spaceId`.'
+    }
+  }
+  if (view === 'validate' || view === 'preview') {
+    const branchId = pick(obj.branch, 'id') ?? pick(obj.branch, 'branchId') ?? '(branch)'
+    return obj.readyToPropose === true
+      ? `Branch ${branchId}: READY TO PROPOSE.`
+      : `Branch ${branchId}: NOT ready to propose (no changes or validation errors present — fix with view="edit").`
+  }
+  if (view === 'contribute' && typeof obj.outcome === 'string') {
+    if (obj.outcome === 'exists') return `Already exists on Geo — reuse entityId ${String(obj.entityId ?? '?')} (nothing written).`
+    if (obj.outcome === 'proposed') return `Proposed new entity from branch ${String(obj.branchId ?? '?')} (proposal ${pick(obj.proposal, 'id') ?? '?'}).`
+    if (obj.outcome === 'awaiting_approval') return `Draft branch ${String(obj.branchId ?? '?')} ready and awaiting owner approval.`
+    if (obj.outcome === 'needs_fixes') return `Draft branch ${String(obj.branchId ?? '?')} needs fixes before proposing — inspect diff below and update via view="edit".`
+  }
+  return undefined
+}
+
 /** Render a view's results as compact text with a drill-down hint and untrusted-data envelope. */
-export function render(view: GeoView, results: unknown[], maxChars: number): string {
+export function render(
+  view: GeoView,
+  results: unknown[],
+  maxChars: number,
+  opts?: { allowWrites?: boolean },
+): string {
+  const allowWrites = opts?.allowWrites ?? true
   let body: string
   if (view === 'overview') {
     const [status, bounties, wallet] = results
@@ -1203,9 +1349,11 @@ export function render(view: GeoView, results: unknown[], maxChars: number): str
               `- ${String(b.id ?? '')} ${String(b.title ?? '')} (${String(b.points ?? '?')} pts, ${String(b.difficulty ?? '?')}, ${String(b.targetEntityCount ?? '?')} targets)`,
           )
           .join('\n')
-      : json(results[0])
+      : `No open Easy/Medium Geo bounties available right now.\n${json(results[0])}`
   } else {
-    body = results.map(json).join('\n')
+    const prefix = statusPrefixForView(view, results[0], allowWrites)
+    const serialized = results.map(json).join('\n')
+    body = prefix ? `${prefix}\n${serialized}` : serialized
   }
-  return `${clip(body, maxChars)}\n\n${hint(view)}\n${UNTRUSTED_NOTE}`
+  return `${clip(body, maxChars)}\n\n${hint(view, allowWrites)}\n${UNTRUSTED_NOTE}`
 }

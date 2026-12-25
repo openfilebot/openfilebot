@@ -50,6 +50,8 @@ import {
   // NOTE: parseGateMetadataAny dispatches v1/v3 only (SDK metadata.ts) —
   // v4 is parsed explicitly in gateInfo(). Both are SDK-verbatim parsers.
   parseGateMetadataV4,
+  BOND_ADDRESSES,
+  VALID_CHAINS,
   isBondAddress,
   currentEpoch,
   EPOCH_LENGTH_SECONDS,
@@ -352,6 +354,92 @@ export function freshNonce(): bigint {
   return BigInt('0x' + randomBytes(32).toString('hex'))
 }
 
+/** Convert bigints inside arbitrary Candid/SDK values to strings so JSON.stringify never crashes. */
+function sanitizeForJson(value: unknown): unknown {
+  if (typeof value === 'bigint') return value.toString()
+  if (Array.isArray(value)) return value.map(sanitizeForJson)
+  if (value !== null && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, sanitizeForJson(v)]))
+  }
+  return value
+}
+
+/**
+ * Human- and model-readable diagnosis for canister GateError variants,
+ * including bigint-bearing InsufficientBalance / MarketCapNotReached errors
+ * that raw HavenAolError's JSON.stringify would otherwise crash on.
+ */
+export function describeGateError(
+  err: unknown,
+  context?: { version?: 1 | 3 | 4; chain?: string; tokenAddress?: string },
+): string {
+  const where = context?.chain ? ` on ${context.chain}` : ''
+  const token = context?.tokenAddress ? ` (${context.tokenAddress})` : ''
+  if (err !== null && typeof err === 'object') {
+    const rec = err as Record<string, unknown>
+    if ('InsufficientBalance' in rec && rec.InsufficientBalance && typeof rec.InsufficientBalance === 'object') {
+      const e = rec.InsufficientBalance as { required?: bigint | number | string; actual?: bigint | number | string }
+      return `InsufficientBalance: wallet holds ${String(e.actual ?? '?')} of ${String(e.required ?? '?')} required raw units${where}${token} — fund the wallet on the gate chain or verify balances with get_balances before retrying`
+    }
+    if ('MarketCapNotReached' in rec && rec.MarketCapNotReached && typeof rec.MarketCapNotReached === 'object') {
+      const e = rec.MarketCapNotReached as { required?: bigint | number | string; actual?: bigint | number | string }
+      return `MarketCapNotReached: live market cap is ${String(e.actual ?? '?')} of ${String(e.required ?? '?')} required whole reserve units${where}${token} — this v4 drip rung is still locked; monitor unlock progress with aol_market_cap`
+    }
+    if ('InvalidSignature' in rec) {
+      return `InvalidSignature (${String(rec.InvalidSignature)}): canister rejected the EIP-712 gate signature — ensure dsh-wallet-ethereum uses provider: "raw" (raw signDigest, not EIP-191 personal_sign) and that evmAddress matches the signer`
+    }
+    if ('InvalidEpoch' in rec) {
+      return 'InvalidEpoch: canister rejected the gate epoch (future or invalid epoch) — check the current 30-day window with aol_epoch and verify the gate sidecar'
+    }
+    if ('InvalidOracle' in rec) {
+      const expected = context?.chain ? BOND_ADDRESSES[context.chain] : undefined
+      const hint = expected ? ` (expected ${context.chain} Bond ${expected})` : ''
+      return `InvalidOracle (${String(rec.InvalidOracle)}): oracleAddress must be the gate chain Bond contract${hint} — inspect the gate with aol_gate_info`
+    }
+    if ('InvalidThreshold' in rec) {
+      return 'InvalidThreshold: canister rejects threshold 0 — free content ships clear (fcid), never sealed'
+    }
+    if ('NonceAlreadyUsed' in rec) {
+      return 'NonceAlreadyUsed: single-use EIP-712 nonce was already consumed — omit nonce so a fresh 256-bit nonce is generated'
+    }
+    if ('InvalidAddress' in rec) {
+      return `InvalidAddress (${String(rec.InvalidAddress)}): evmAddress and tokenAddress must be valid 0x + 40-hex EVM addresses`
+    }
+    if ('EvmRpcError' in rec) {
+      return `EvmRpcError (${String(rec.EvmRpcError)}): canister could not read chain state${where} — transient EVM RPC error; retry shortly`
+    }
+    if ('VetKDError' in rec) {
+      return `VetKDError (${String(rec.VetKDError)}): ICP canister VetKD derivation failed — retry shortly`
+    }
+  }
+  return JSON.stringify(sanitizeForJson(err))
+}
+
+function gateErrorToException(
+  err: unknown,
+  context?: { version?: 1 | 3 | 4; chain?: string; tokenAddress?: string },
+): HavenAolError {
+  const safeErr = sanitizeForJson(err)
+  const wrapped = new HavenAolError(safeErr)
+  Object.defineProperty(wrapped, 'gateError', { value: err, enumerable: true, configurable: true })
+  const versionTag = context?.version !== undefined ? `v${context.version} ` : ''
+  wrapped.message = `dsh-haven-aol: ${versionTag}gate denied — ${describeGateError(err, context)}`
+  return wrapped
+}
+
+function stageRecoveryHint(stage: string): string {
+  if (stage.includes('epoch-key IBE unwrap')) {
+    return ' — gate metadata may have case-drifted from the seal (tokenAddress casing feeds the VetKD derivation); pass the untouched .gate.json sidecar via gateMetadataPath'
+  }
+  if (stage.includes('file FEE open')) {
+    return ' — ciphertext does not match the unwrapped gate key or is truncated/corrupted; verify path/cid matches this gate sidecar'
+  }
+  if (stage.includes('vetKey transport unwrap')) {
+    return ' — canister key verification did not match the gate derivation input; verify gateMetadataPath and canisterId'
+  }
+  return ''
+}
+
 /**
  * Stage-aware unwrap: vetkeys throws bare 'Decryption failed' from three
  * different local stages (transport unwrap inside recoverVetKey, IBE epoch-key
@@ -363,7 +451,7 @@ function unwrapStage<T>(stage: string, fn: () => T): T {
     return fn()
   } catch (e: unknown) {
     const cause = e instanceof Error ? e.message : String(e)
-    throw new Error(`dsh-haven-aol: ${stage} failed (${cause})`)
+    throw new Error(`dsh-haven-aol: ${stage} failed (${cause})${stageRecoveryHint(stage)}`)
   }
 }
 
@@ -372,7 +460,7 @@ async function unwrapStageAsync<T>(stage: string, fn: () => Promise<T>): Promise
     return await fn()
   } catch (e: unknown) {
     const cause = e instanceof Error ? e.message : String(e)
-    throw new Error(`dsh-haven-aol: ${stage} failed (${cause})`)
+    throw new Error(`dsh-haven-aol: ${stage} failed (${cause})${stageRecoveryHint(stage)}`)
   }
 }
 
@@ -592,7 +680,11 @@ export class AolRuntime {
       | { version: 3; cid: string; chain: Chain; tokenAddress: string; threshold: string; epoch: number; encryptedAesKey: string }
       | { version: 4; cid: string; chain: Chain; tokenAddress: string; threshold: string; epoch: number; marketCapTarget: number; oracleAddress: string; encryptedAesKey: string }
       | null
-    if (!meta) throw new Error('dsh-haven-aol: unparsable gate metadata (not v1/v3/v4)')
+    if (!meta) {
+      throw new Error(
+        'dsh-haven-aol: unparsable gate metadata (expected v1, v3, or v4 JSON with version, cid, chain, tokenAddress, threshold, encryptedAesKey — pass the untouched .gate.json sidecar via gateMetadataPath)',
+      )
+    }
     const base = {
       cid: meta.cid,
       chain: meta.chain,
@@ -613,16 +705,27 @@ export class AolRuntime {
 
   /** Live market cap in whole reserve units (v4 diagnostic; 300s canister burst cache). */
   async marketCap(chain: Chain, tokenAddress: string, oracleAddress: string): Promise<{ capReserveUnits: string; bondPinned: boolean }> {
-    if (!isBondAddress(chain, oracleAddress)) {
+    if (!(VALID_CHAINS as readonly string[]).includes(chain)) {
       throw new Error(
-        `dsh-haven-aol: oracleAddress ${oracleAddress} is not the ${chain} Bond contract — `
+        `dsh-haven-aol: unknown chain ${JSON.stringify(chain)} (want one of ${(VALID_CHAINS as readonly string[]).join(', ')})`,
+      )
+    }
+    if (!/^0x[0-9a-fA-F]{40}$/.test(tokenAddress)) {
+      throw new Error(`dsh-haven-aol: invalid tokenAddress ${JSON.stringify(tokenAddress)} (want 0x + 40 hex)`)
+    }
+    if (!isBondAddress(chain, oracleAddress)) {
+      const expected = BOND_ADDRESSES[chain]
+      throw new Error(
+        `dsh-haven-aol: oracleAddress ${oracleAddress} is not the ${chain} Bond contract (expected ${expected ?? 'chain Bond address'}) — `
         + 'the canister fails closed on non-Bond oracles. Refusing before touching the chain.',
       )
     }
     const agent = await this.agent()
     const fn = internals.marketCap ?? liveMarketCap
     const res = await fn(agent, this.opts.canisterId, chain, tokenAddress, oracleAddress)
-    if ('err' in res) throw new Error(`dsh-haven-aol: getMarketCap failed: ${res.err}`)
+    if ('err' in res) {
+      throw new Error(`dsh-haven-aol: getMarketCap failed on ${chain} (${res.err}) — verify tokenAddress is a Mint Club V2 Bond token on ${chain} or retry if transient RPC error`)
+    }
     return { capReserveUnits: res.ok.toString(), bondPinned: true }
   }
 
@@ -761,8 +864,8 @@ export class AolRuntime {
       throw new AolSigningError(
         'dsh-haven-aol: EIP-712 gate signing is unwired. ctx.wallet.signMessage is EIP-191 '
         + '(personal prefix); the canister verifies ecrecover over the raw EIP-712 digest, so a '
-        + 'personal-prefixed signature is rejected with #InvalidSignature. Resolve the OWS '
-        + 'encoding spike (README) then inject signGate. No signature was produced.',
+        + 'personal-prefixed signature is rejected with #InvalidSignature. Configure dsh-wallet-ethereum '
+        + 'with provider: "raw" (enabling ctx.wallet.signDigest) or inject signGate. No signature was produced.',
       )
     }
     return parseSignatureHex(await this.opts.signGate(digestHex))
@@ -812,7 +915,9 @@ export class AolRuntime {
         cid: metadata.cid, evmAddress: params.evmAddress, transportPublicKey: publicKey,
         nonce, signature, eip712ChainId, eip712VerifyingContract,
       })
-      if ('err' in result) throw new HavenAolError(result.err)
+      if ('err' in result) {
+        throw gateErrorToException(result.err, { version: 1, chain: metadata.chain, tokenAddress: metadata.tokenAddress })
+      }
       return unwrapStage('v1 vetKey transport unwrap', () =>
         recoverVetKey(result.ok.encryptedKey, secretKey, result.ok.verificationKey, derivationInput))
     })
@@ -850,7 +955,9 @@ export class AolRuntime {
         epoch: BigInt(metadata.epoch), evmAddress: params.evmAddress, transportPublicKey: publicKey,
         nonce, signature, eip712ChainId, eip712VerifyingContract,
       })
-      if ('err' in result) throw new HavenAolError(result.err)
+      if ('err' in result) {
+        throw gateErrorToException(result.err, { version: 3, chain: metadata.chain, tokenAddress: metadata.tokenAddress })
+      }
       return unwrapStage('v3 vetKey transport unwrap', () =>
         recoverVetKey(result.ok.encryptedKey, secretKey, result.ok.verificationKey, derivationInput))
     })
@@ -866,8 +973,9 @@ export class AolRuntime {
     const metadata = parseGateMetadataV4(params.gateMetadataJson)
     if (!metadata) throw new Error('dsh-haven-aol: not v4 gate metadata')
     if (!isBondAddress(metadata.chain, metadata.oracleAddress)) {
+      const expected = BOND_ADDRESSES[metadata.chain]
       throw new Error(
-        `dsh-haven-aol: oracleAddress ${metadata.oracleAddress} is not the ${metadata.chain} Bond contract — `
+        `dsh-haven-aol: oracleAddress ${metadata.oracleAddress} is not the ${metadata.chain} Bond contract (expected ${expected ?? 'chain Bond address'}) — `
         + 'the canister fails closed (#InvalidOracle). Refusing before spending a gate call.',
       )
     }
@@ -891,7 +999,9 @@ export class AolRuntime {
         oracleAddress: metadata.oracleAddress, evmAddress: params.evmAddress,
         transportPublicKey: publicKey, nonce, signature, eip712ChainId, eip712VerifyingContract,
       })
-      if ('err' in result) throw new HavenAolError(result.err)
+      if ('err' in result) {
+        throw gateErrorToException(result.err, { version: 4, chain: metadata.chain, tokenAddress: metadata.tokenAddress })
+      }
       return unwrapStage('v4 vetKey transport unwrap', () =>
         recoverVetKey(result.ok.encryptedKey, secretKey, result.ok.verificationKey, derivationInput))
     })
@@ -934,12 +1044,18 @@ export class AolRuntime {
     const tokenAddress = params.tokenAddress.toLowerCase()
     const epoch = params.epoch ?? currentEpoch()
     if (params.version === 4) {
+      if (!(VALID_CHAINS as readonly string[]).includes(params.chain)) {
+        throw new Error(
+          `dsh-haven-aol: unknown chain ${JSON.stringify(params.chain)} (want one of ${(VALID_CHAINS as readonly string[]).join(', ')})`,
+        )
+      }
       if (params.marketCapTarget === undefined) {
         throw new Error('dsh-haven-aol: v4 seals require marketCapTarget (whole reserve units)')
       }
       if (params.oracleAddress === undefined || !isBondAddress(params.chain, params.oracleAddress)) {
+        const expected = BOND_ADDRESSES[params.chain]
         throw new Error(
-          `dsh-haven-aol: oracleAddress ${params.oracleAddress ?? '(missing)'} is not the ${params.chain} Bond contract — `
+          `dsh-haven-aol: oracleAddress ${params.oracleAddress ?? '(missing)'} is not the ${params.chain} Bond contract (expected ${expected ?? 'chain Bond address'}) — `
           + 'the canister fails closed (#InvalidOracle). Refusing to seal an unopenable file.',
         )
       }

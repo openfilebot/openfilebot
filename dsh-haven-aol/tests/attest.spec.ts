@@ -243,6 +243,9 @@ describe('aol_attest_holding', () => {
       timestamp: 1790000000,
       signature: '09'.repeat(64),
     })
+    expect(res.content).toHaveLength(2)
+    expect((res.content[1] as { text: string }).text).toContain('payload.attn')
+    expect((res.content[1] as { text: string }).text).toContain('arkiv_create_entity')
   })
 })
 

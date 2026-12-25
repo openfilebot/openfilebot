@@ -33,13 +33,14 @@ import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type {} from 'dsh-wallet'
-import { AolRuntime, type Chain } from './aol.ts'
+import { AolRuntime, type Chain, type GateSummary } from './aol.ts'
+import type { HavenSingleAttestation } from './attest.ts'
 import { writeKeySidecar, type KeySidecar } from './keyRef.ts'
 import type { SignGate } from './aol.ts'
 import { signGateFromTestKey } from './test_signer.ts'
 import type { AolDecryptedEvent, AolSealedEvent } from './types.ts'
 
-export { AolRuntime, HavenAolError, freshNonce, type Chain, type SignGate } from './aol.ts'
+export { AolRuntime, HavenAolError, describeGateError, freshNonce, type Chain, type SignGate } from './aol.ts'
 export type { SealParams, SealResult } from './aol.ts'
 export { EpochAesKeyCache, VetKeyCache, makeEpochCacheKey, vetKeySlot } from './keyCache.ts'
 export type { EpochAesKey, EpochBucket } from './keyCache.ts'
@@ -130,8 +131,54 @@ function optionalSynapse(ctx: Context): SynapseSeam | undefined {
   return s
 }
 
-function renderJson(value: unknown): { type: 'text'; text: string }[] {
-  return [{ type: 'text', text: JSON.stringify(value, null, 2) }]
+function renderJsonWithNote(value: unknown, note: string): { type: 'text'; text: string }[] {
+  return [
+    { type: 'text', text: JSON.stringify(value, null, 2) },
+    { type: 'text', text: note },
+  ]
+}
+
+function renderGateInfoSummary(summary: GateSummary): string {
+  if (summary.version === 1) {
+    return `Gate v1 (per-file) on ${summary.chain}: requires >= ${summary.threshold} raw units of ${summary.tokenAddress} (cid ${summary.cid}). Next: check balances or call aol_decrypt with gateMetadataPath (preferred) or gateMetadataJson.`
+  }
+  if (summary.version === 3) {
+    return `Gate v3 (epoch ${summary.epoch ?? '?'} corpus) on ${summary.chain}: requires >= ${summary.threshold} raw units of ${summary.tokenAddress}. Next: call aol_decrypt (one key fetch opens all files in this epoch bucket).`
+  }
+  if (summary.bondPinned === false) {
+    return `Gate v4 (market-cap drip, epoch ${summary.epoch ?? '?'}) on ${summary.chain}: WARNING — oracle ${summary.oracleAddress ?? '(missing)'} is NOT the ${summary.chain} Bond contract; aol_market_cap and aol_decrypt will refuse (#InvalidOracle).`
+  }
+  return `Gate v4 (market-cap drip, epoch ${summary.epoch ?? '?'}) on ${summary.chain}: requires >= ${summary.threshold} raw units of ${summary.tokenAddress} AND market cap >= ${summary.marketCapTarget ?? '?'} whole reserve units (Bond oracle verified). Next: check live unlock progress with aol_market_cap before calling aol_decrypt.`
+}
+
+function renderEpochSummary(info: { epoch: number; epochLengthSeconds: number; nextRolloverUnix: number }): string {
+  const rolloverIso = new Date(info.nextRolloverUnix * 1000).toISOString()
+  const remainingSec = Math.max(0, info.nextRolloverUnix - Math.floor(Date.now() / 1000))
+  const days = Math.floor(remainingSec / 86_400)
+  const hours = Math.floor((remainingSec % 86_400) / 3_600)
+  const countdown = days > 0 ? `${days}d ${hours}h` : `${hours}h`
+  return `Current Haven-AOL epoch is ${info.epoch} (30-day window; rolls over ${rolloverIso}, in ~${countdown}). Next: omit epoch in aol_seal to use this window, or pass ${info.epoch} explicitly.`
+}
+
+function renderMarketCapSummary(
+  args: { chain?: string; tokenAddress?: string },
+  value: { capReserveUnits: string; bondPinned: boolean },
+): string {
+  const target = args.chain && args.tokenAddress ? ` for ${args.tokenAddress} on ${args.chain}` : ''
+  return `Live v4 market cap${target}: ${value.capReserveUnits} whole reserve units (Bond oracle verified, 300s canister cache). Next: compare against gate.marketCapTarget from aol_gate_info; if ${value.capReserveUnits} >= target, call aol_decrypt.`
+}
+
+function renderAttestSummary(receipt: HavenSingleAttestation): string {
+  return `Attested holding on ${receipt.chain} (${receipt.tokenAddress}): balance ${receipt.balanceAtCheck} >= ${receipt.threshold} bound to sha256_ct ${receipt.cidHash}. Next: attach this JSON object as payload.attn in arkiv_create_entity for this exact record (never reuse across different cidHash records).`
+}
+
+async function readLocalBytes(path: string, tool: string, label: string): Promise<Uint8Array> {
+  try {
+    return await readFile(path)
+  } catch (error: unknown) {
+    const code = (error as NodeJS.ErrnoException)?.code ?? 'IO_ERROR'
+    throw new Error(`dsh-haven-aol: ${tool} cannot read ${label} at ${JSON.stringify(path)} (${code}) — verify the file path exists`, { cause: error })
+  }
 }
 
 /**
@@ -202,7 +249,17 @@ export function apply(ctx: Context, config: Config): void {
     if (inline === fromPath) {
       throw new Error(`dsh-haven-aol: ${tool} needs exactly one of gateMetadataJson or gateMetadataPath`)
     }
-    if (fromPath) return readFile(args.gateMetadataPath as string, 'utf8')
+    if (fromPath) {
+      try {
+        return await readFile(args.gateMetadataPath as string, 'utf8')
+      } catch (error: unknown) {
+        const code = (error as NodeJS.ErrnoException)?.code ?? 'IO_ERROR'
+        throw new Error(
+          `dsh-haven-aol: ${tool} cannot read gate sidecar at ${JSON.stringify(args.gateMetadataPath)} (${code}) — verify gateMetadataPath or pass gateMetadataJson`,
+          { cause: error },
+        )
+      }
+    }
     return args.gateMetadataJson as string
   }
 
@@ -210,12 +267,18 @@ export function apply(ctx: Context, config: Config): void {
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'aol_gate_info',
     description:
-      'Inspect Haven-AOL gate metadata (v1/v3/v4): version, chain, token, threshold, epoch, and for v4 the market-cap target + Bond pin check. Pure read, no network. Call before aol_decrypt to decide whether a decrypt is worth attempting.',
+      'Inspect Haven-AOL gate metadata (v1/v3/v4) offline with zero network calls. '
+      + 'Pass gateMetadataPath (preferred for .gate.json sidecars — byte-exact, avoids case drift) or gateMetadataJson. '
+      + 'Returns version, cid, chain, tokenAddress, threshold, epoch (v3/v4), and marketCapTarget/oracleAddress/bondPinned (v4). '
+      + 'Next: for v4 gates verify live unlock with aol_market_cap (refuse if bondPinned is false), then unlock with aol_decrypt.',
     parameters: {
-      gateMetadataJson: { type: 'string', description: 'Gate metadata JSON (from upload sidecar / Arkiv entity / .encmeta). Exactly one of gateMetadataJson or gateMetadataPath.' },
-      gateMetadataPath: { type: 'string', description: 'Path to a gate sidecar JSON file (byte-exact, no retyping). Exactly one of gateMetadataJson or gateMetadataPath.' },
+      gateMetadataJson: { type: 'string', description: 'Inline gate metadata JSON string. Pass exactly one of gateMetadataJson or gateMetadataPath.' },
+      gateMetadataPath: { type: 'string', description: 'Path to a .gate.json sidecar file (preferred — byte-exact, preserves tokenAddress casing). Pass exactly one of gateMetadataJson or gateMetadataPath.' },
     },
-    output: { schema: { type: 'object', additionalProperties: true } as never, render: (_a, v) => renderJson(v) as never },
+    output: {
+      schema: { type: 'object', additionalProperties: true } as never,
+      render: (_a, v) => renderJsonWithNote(v, renderGateInfoSummary(v as GateSummary)) as never,
+    },
     execute: async (args: { gateMetadataJson?: string; gateMetadataPath?: string }): Promise<unknown> => {
       const summary = aol.gateInfo(await gateMetadataFromArgs(args, 'aol_gate_info'))
       ctx.emit('catalog/upsert', {
@@ -234,9 +297,14 @@ export function apply(ctx: Context, config: Config): void {
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'aol_epoch',
     description:
-      'Current Haven-AOL 30-day epoch and next rollover (advisory — the canister rejects future epochs authoritatively). Use to choose the epoch for an upload or interpret a v3/v4 gate.',
+      'Read the current Haven-AOL 30-day epoch and next rollover timestamp offline (advisory — the canister enforces epochs authoritatively). '
+      + 'Takes no arguments; returns { epoch, epochLengthSeconds, nextRolloverUnix }. '
+      + 'Next: use this epoch when sealing v3/v4 releases with aol_seal or interpreting a gate from aol_gate_info.',
     parameters: {},
-    output: { schema: { type: 'object', additionalProperties: true } as never, render: (_a, v) => renderJson(v) as never },
+    output: {
+      schema: { type: 'object', additionalProperties: true } as never,
+      render: (_a, v) => renderJsonWithNote(v, renderEpochSummary(v as { epoch: number; epochLengthSeconds: number; nextRolloverUnix: number })) as never,
+    },
     execute: async (): Promise<unknown> => aol.epoch(),
     presentCall: () => ({ card: 'generic', title: 'Haven-AOL epoch', kind: 'read' }),
   })))
@@ -245,13 +313,19 @@ export function apply(ctx: Context, config: Config): void {
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'aol_market_cap',
     description:
-      'Live v4 market cap for a token in whole reserve units (whole ETH for native-reserve tokens) via the canister burst cache (300s). Fails closed client-side on non-Bond oracles. Call to check whether a v4 drip chunk has unlocked before attempting aol_decrypt.',
+      'Check live v4 market cap in whole reserve units (whole ETH for native-reserve Bond tokens; 300s canister cache) before attempting a v4 decrypt. '
+      + 'Pass chain, tokenAddress (0x…), and oracleAddress (must be that chain\'s Bond contract — fails closed client-side otherwise). '
+      + 'Returns { capReserveUnits, bondPinned }. '
+      + 'Next: compare capReserveUnits against gate.marketCapTarget from aol_gate_info; when reached, call aol_decrypt.',
     parameters: {
-      chain: { type: 'string', required: true, description: 'SDK chain name (EthMainnet, BaseMainnet, ArbitrumOne, OptimismMainnet, EthSepolia).' },
-      tokenAddress: { type: 'string', required: true, description: 'Gate token contract address (0x...).' },
-      oracleAddress: { type: 'string', required: true, description: 'Must be the chain Bond contract (see BOND_ADDRESSES).' },
+      chain: { type: 'string', required: true, description: 'SDK chain name: EthMainnet, BaseMainnet, ArbitrumOne, OptimismMainnet, or EthSepolia.' },
+      tokenAddress: { type: 'string', required: true, description: 'Gate token contract address (0x + 40 hex).' },
+      oracleAddress: { type: 'string', required: true, description: 'Chain Bond contract address (0x… from aol_gate_info; non-Bond addresses are rejected).' },
     },
-    output: { schema: { type: 'object', additionalProperties: true } as never, render: (_a, v) => renderJson(v) as never },
+    output: {
+      schema: { type: 'object', additionalProperties: true } as never,
+      render: (a, v) => renderJsonWithNote(v, renderMarketCapSummary(a as { chain?: string; tokenAddress?: string }, v as { capReserveUnits: string; bondPinned: boolean })) as never,
+    },
     execute: async (args: { chain: string; tokenAddress: string; oracleAddress: string }): Promise<unknown> =>
       aol.marketCap(args.chain as Chain, args.tokenAddress, args.oracleAddress),
     presentCall: args => ({ card: 'generic', title: `Haven-AOL market cap ${args.tokenAddress}`, kind: 'read' }),
@@ -261,16 +335,19 @@ export function apply(ctx: Context, config: Config): void {
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'aol_decrypt',
     description:
-      'Decrypt a Haven-AOL token-gated file (v1/v3/v4 auto-dispatch from gate metadata). Signs the EIP-712 gate request with the agent wallet, requests the VetKD key from the ICP canister (balance-checked), unwraps the AES key and decrypts locally. Writes plaintext to outputPath and returns path + byte count — keys never leave the call. Gate denials (InsufficientBalance, MarketCapNotReached, InvalidSignature) surface as tool errors.',
+      'Decrypt a Haven-AOL token-gated file (v1/v3/v4 auto-dispatched from gate metadata) to a local outputPath. '
+      + 'Pass exactly one of path or cid (fetches via ctx.synapse), exactly one of gateMetadataPath (preferred — byte-exact) or gateMetadataJson, and outputPath. '
+      + 'Returns { outputPath, bytes, version, keyRef?, keySidecarPath? } — raw keys never enter tool output. '
+      + 'Call aol_gate_info (and aol_market_cap for v4) first; denials (InsufficientBalance, MarketCapNotReached, InvalidSignature) surface as errors.',
     parameters: {
-      path: { type: 'string', description: 'Local encrypted file. Exactly one of path or cid.' },
-      cid: { type: 'string', description: 'Filecoin CID to fetch via ctx.synapse first. Exactly one of path or cid.' },
-      gateMetadataJson: { type: 'string', description: 'Gate metadata JSON for this file. Exactly one of gateMetadataJson or gateMetadataPath.' },
-      gateMetadataPath: { type: 'string', description: 'Path to the gate sidecar JSON file (byte-exact, prefer over retyping). Exactly one of gateMetadataJson or gateMetadataPath.' },
-      outputPath: { type: 'string', required: true, description: 'Where to write the plaintext.' },
-      eip712ChainId: { type: 'number', description: 'EIP-712 domain chain id (falls back to plugin config).' },
-      eip712VerifyingContract: { type: 'string', description: 'EIP-712 verifying contract (falls back to plugin config).' },
-      nonce: { type: 'string', description: 'Hex nonce override (default: fresh random; canister rejects replays).' },
+      path: { type: 'string', description: 'Local sealed file path. Pass exactly one of path or cid.' },
+      cid: { type: 'string', description: 'Filecoin CID to fetch via ctx.synapse first. Pass exactly one of path or cid.' },
+      gateMetadataJson: { type: 'string', description: 'Inline gate metadata JSON. Pass exactly one of gateMetadataJson or gateMetadataPath.' },
+      gateMetadataPath: { type: 'string', description: 'Path to .gate.json sidecar (preferred over retyping JSON). Pass exactly one of gateMetadataJson or gateMetadataPath.' },
+      outputPath: { type: 'string', required: true, description: 'Destination path where decrypted plaintext bytes will be written.' },
+      eip712ChainId: { type: 'number', description: 'Optional EIP-712 domain chain id override (defaults to config, then gate chain).' },
+      eip712VerifyingContract: { type: 'string', description: 'Optional EIP-712 verifying contract override (defaults to config, then zero address).' },
+      nonce: { type: 'string', description: 'Optional single-use nonce override (omit to generate a fresh random 256-bit nonce).' },
     },
     output: {
       schema: {
@@ -283,14 +360,21 @@ export function apply(ctx: Context, config: Config): void {
           keySidecarPath: { type: 'string' },
         },
       } as never,
-      render: (_a, v) => [{ type: 'text', text: `decrypted ${(v as { bytes: number }).bytes} bytes → ${(v as { outputPath: string }).outputPath}` }] as never,
+      render: (_a, v) => {
+        const res = v as { bytes: number; outputPath: string; version: number; keyRef?: string; keySidecarPath?: string }
+        const keyNote = res.keyRef ? ` (keyRef ${res.keyRef}, sidecar ${res.keySidecarPath})` : ''
+        return [{ type: 'text', text: `decrypted ${res.bytes} bytes → ${res.outputPath} (v${res.version} gate)${keyNote}` }] as never
+      },
     },
     execute: async (args: {
       path?: string; cid?: string; gateMetadataJson?: string; gateMetadataPath?: string; outputPath: string
       eip712ChainId?: number; eip712VerifyingContract?: string; nonce?: string
     }, exec): Promise<{ outputPath: string; bytes: number; version: 1 | 3 | 4; keyRef?: string; keySidecarPath?: string }> => {
       if ((args.path === undefined) === (args.cid === undefined)) {
-        throw new Error('provide exactly one of path or cid')
+        throw new Error('dsh-haven-aol: aol_decrypt requires exactly one of path or cid')
+      }
+      if (typeof args.outputPath !== 'string' || args.outputPath.trim() === '') {
+        throw new Error('dsh-haven-aol: aol_decrypt requires a non-empty outputPath')
       }
       const gateMetadataJson = await gateMetadataFromArgs(args, 'aol_decrypt')
       const wallet = requireWallet(ctx)
@@ -298,7 +382,7 @@ export function apply(ctx: Context, config: Config): void {
       const rt = runtimeForCall(wallet)
       let encrypted: Uint8Array
       if (args.path !== undefined) {
-        encrypted = await readFile(args.path)
+        encrypted = await readLocalBytes(args.path, 'aol_decrypt', 'encrypted file')
       } else {
         const synapse = optionalSynapse(ctx)
         if (!synapse) {
@@ -355,18 +439,21 @@ export function apply(ctx: Context, config: Config): void {
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'aol_seal',
     description:
-      'Seal a file under a new Haven-AOL token gate (v1 per-file, v3 epoch corpus, v4 market-cap drip): wraps an AES-256-GCM content key (shared per epoch bucket for v3, fresh per seal for v1/v4, fresh IV per seal always) under the canister verification key, and builds gate metadata JSON. Writes sealed bytes to outputPath plus a gate sidecar (<outputPath>.gate.json, the durable gateMetadataJson — restarts lose in-turn results, never this file) and returns paths + byte count + gateMetadataJson + key commitment. Threshold must be > 0 (the canister rejects 0); free content ships clear — no seal, no gate, no canister call. Fails closed on non-Bond v4 oracles.',
+      'Encrypt a local file under a Haven-AOL token gate (v1 per-file, v3 epoch corpus, v4 market-cap drip). '
+      + 'Pass path, outputPath, version (1|3|4), chain, tokenAddress (0x…), and threshold (> 0 raw token units; free content ships clear via fcid, never sealed), plus marketCapTarget and chain Bond oracleAddress for v4. '
+      + 'Writes sealed bytes to outputPath, durable gate JSON to <outputPath>.gate.json, and a 0600 key sidecar to <outputPath>.key.json; returns paths, byte count, gateMetadataJson, keySha256, and keyRef. '
+      + 'Next: pin outputPath with synapse_pin, optionally mint payload.attn with aol_attest_holding after pinning, and catalog on Arkiv with arkiv_create_entity (pass gateMetadataPath, never retype gate JSON).',
     parameters: {
-      path: { type: 'string', required: true, description: 'Local file to seal.' },
-      outputPath: { type: 'string', required: true, description: 'Where to write the sealed bytes.' },
-      version: { type: 'number', required: true, description: 'Gate version: 1 (per-file), 3 (epoch corpus), or 4 (market-cap drip).' },
-      chain: { type: 'string', required: true, description: 'SDK chain name (EthMainnet, BaseMainnet, ArbitrumOne, OptimismMainnet, EthSepolia).' },
-      tokenAddress: { type: 'string', required: true, description: 'Gate token contract address (0x...).' },
-      threshold: { type: 'string', required: true, description: 'Minimum balance in smallest token units (raw integer string, e.g. for 6-decimal USDC: 0.01 = "10000", 1 = "1000000"). Must be > 0 — the canister rejects 0; free content ships clear (pin plaintext, catalog fcid), never sealed.' },
-      cid: { type: 'string', description: 'Gate CID the seal binds to. Default: sha256:<hex-of-plaintext> (for pre-upload seals).' },
-      epoch: { type: 'number', description: 'v3/v4 epoch (default: current from aol_epoch).' },
-      marketCapTarget: { type: 'string', description: 'v4 unlock rung in whole reserve units (required for v4).' },
-      oracleAddress: { type: 'string', description: 'v4 oracle (required for v4; must be the chain Bond contract).' },
+      path: { type: 'string', required: true, description: 'Local plaintext file to encrypt.' },
+      outputPath: { type: 'string', required: true, description: 'Destination path for sealed bytes (also writes <outputPath>.gate.json and <outputPath>.key.json).' },
+      version: { type: 'number', required: true, description: 'Gate version: 1 (per-file), 3 (30-day epoch corpus), or 4 (market-cap drip).' },
+      chain: { type: 'string', required: true, description: 'SDK chain name: EthMainnet, BaseMainnet, ArbitrumOne, OptimismMainnet, or EthSepolia.' },
+      tokenAddress: { type: 'string', required: true, description: 'Gate token contract address (0x + 40 hex).' },
+      threshold: { type: 'string', required: true, description: 'Minimum holding in raw smallest token units (> 0 integer string, e.g. 6-decimal USDC: "10000" = 0.01, "1000000" = 1). Free content ships clear, never sealed.' },
+      cid: { type: 'string', description: 'Optional gate CID binding (default: sha256:<plaintext-hex> for pre-upload seals).' },
+      epoch: { type: 'number', description: 'Optional v3/v4 epoch number (default: current from aol_epoch).' },
+      marketCapTarget: { type: 'string', description: 'Required for v4: unlock rung in whole reserve units (integer string).' },
+      oracleAddress: { type: 'string', description: 'Required for v4: must be the chain Bond contract address.' },
     },
     output: {
       schema: {
@@ -382,7 +469,13 @@ export function apply(ctx: Context, config: Config): void {
           keySidecarPath: { type: 'string', required: true },
         },
       } as never,
-      render: (_a, v) => [{ type: 'text', text: `sealed ${(v as { bytes: number }).bytes} bytes → ${(v as { outputPath: string }).outputPath} (gate ${(v as { gateMetadataPath: string }).gateMetadataPath})` }] as never,
+      render: (_a, v) => {
+        const res = v as { bytes: number; outputPath: string; version: number; gateMetadataPath: string; keyRef: string }
+        return [{
+          type: 'text',
+          text: `sealed ${res.bytes} bytes → ${res.outputPath} (v${res.version}, gate ${res.gateMetadataPath}, keyRef ${res.keyRef})\nNext: pin ${res.outputPath} with synapse_pin, then catalog with arkiv_create_entity (pass ${res.gateMetadataPath} by path, never retype gate JSON).`,
+        }] as never
+      },
     },
     isConcurrencySafe: () => true,
     execute: async (args: {
@@ -391,6 +484,9 @@ export function apply(ctx: Context, config: Config): void {
     }): Promise<{ outputPath: string; bytes: number; version: 1 | 3 | 4; gateMetadataJson: string; gateMetadataPath: string; keySha256: string; keyRef: string; keySidecarPath: string }> => {
       if (args.version !== 1 && args.version !== 3 && args.version !== 4) {
         throw new Error(`dsh-haven-aol: unsupported seal version ${String(args.version)} (want 1, 3, or 4)`)
+      }
+      if (typeof args.outputPath !== 'string' || args.outputPath.trim() === '') {
+        throw new Error('dsh-haven-aol: aol_seal requires a non-empty outputPath')
       }
       let threshold: bigint
       try {
@@ -410,7 +506,7 @@ export function apply(ctx: Context, config: Config): void {
         }
         if (marketCapTarget < 0n) throw new Error('dsh-haven-aol: marketCapTarget must be a non-negative integer')
       }
-      const plaintext = await readFile(args.path)
+      const plaintext = await readLocalBytes(args.path, 'aol_seal', 'input file')
       const cid = args.cid !== undefined && args.cid !== ''
         ? args.cid
         : `sha256:${createHash('sha256').update(plaintext).digest('hex')}`
@@ -475,17 +571,23 @@ export function apply(ctx: Context, config: Config): void {
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'aol_attest_holding',
     description:
-      'Mint a Haven-AOL holding attestation for a media record: signs the EIP-712 AttestRequest with the agent wallet (raw digest via vault signDigest) and calls the canister attestHolding, which balance-checks the gate chain itself. Returns the payload-ready attn object {evmAddress, chain, tokenAddress, threshold, balanceAtCheck, cidHash, timestamp, signature}. For media records cidHash is ALWAYS the record sha256_ct (sha256 hex of the root locator string) — mint AFTER pinning, never before. One call per record; a reused receipt fails reader binding.',
+      'Mint a canister-signed holding attestation (`payload.attn`) for one media record AFTER pinning. '
+      + 'Pass chain, tokenAddress (0x…), threshold (> 0 raw units matching the gate), and cidHash (64-hex sha256_ct of the pinned root locator — never mint before pinning). '
+      + 'Returns { evmAddress, chain, tokenAddress, threshold, balanceAtCheck, cidHash, timestamp, signature }; identical bindings replay without re-minting. '
+      + 'Next: embed the returned object as payload.attn in arkiv_create_entity for this exact record (never reuse across different cidHash records).',
     parameters: {
-      chain: { type: 'string', required: true, description: 'SDK chain name (EthMainnet, EthSepolia, ArbitrumOne, BaseMainnet, OptimismMainnet).' },
-      tokenAddress: { type: 'string', required: true, description: 'Gate token contract address (0x...).' },
-      threshold: { type: 'string', required: true, description: 'Minimum balance in smallest token units (raw integer string, e.g. for 6-decimal USDC: 0.01 = "10000", 1 = "1000000"). Must be > 0 and equal the gate threshold.' },
-      cidHash: { type: 'string', required: true, description: '64 hex chars (no 0x): the record sha256_ct (sha256 of the root locator string).' },
-      eip712ChainId: { type: 'number', description: 'EIP-712 domain chain id (falls back to plugin config, then the gate chain).' },
-      eip712VerifyingContract: { type: 'string', description: 'EIP-712 verifying contract (falls back to plugin config, then the zero verifier).' },
-      nonce: { type: 'string', description: 'Decimal nonce override (default: fresh random; canister rejects replays).' },
+      chain: { type: 'string', required: true, description: 'SDK chain name: EthMainnet, EthSepolia, ArbitrumOne, BaseMainnet, or OptimismMainnet.' },
+      tokenAddress: { type: 'string', required: true, description: 'Gate token contract address (0x + 40 hex).' },
+      threshold: { type: 'string', required: true, description: 'Minimum holding in raw smallest token units (> 0 integer string matching the gate threshold).' },
+      cidHash: { type: 'string', required: true, description: '64 hex chars (no 0x): the record sha256_ct (sha256 of the pinned root locator string).' },
+      eip712ChainId: { type: 'number', description: 'Optional EIP-712 domain chain id override (defaults to config, then gate chain).' },
+      eip712VerifyingContract: { type: 'string', description: 'Optional EIP-712 verifying contract override (defaults to config, then zero address).' },
+      nonce: { type: 'string', description: 'Optional decimal nonce override (omit to generate a fresh single-use nonce).' },
     },
-    output: { schema: { type: 'object', additionalProperties: true } as never, render: (_a, v) => renderJson(v) as never },
+    output: {
+      schema: { type: 'object', additionalProperties: true } as never,
+      render: (_a, v) => renderJsonWithNote(v, renderAttestSummary(v as HavenSingleAttestation)) as never,
+    },
     execute: async (args: {
       chain: string; tokenAddress: string; threshold: string; cidHash: string
       eip712ChainId?: number; eip712VerifyingContract?: string; nonce?: string

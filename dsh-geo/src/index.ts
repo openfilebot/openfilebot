@@ -148,15 +148,15 @@ export function apply(ctx: Context, config: Config): void {
       defineTool({
         name: 'geo_graph',
         description: [
-          'Read and contribute to the Geo open knowledge graph via @geoprotocol/geo-sdk (v1 Relay API + geo-edit/v1).',
-          'Public reads work without a token. Start with no arguments (view="overview"), discover spaces/topics with view="spaces" (query) or view="topics" (query/topicId), search entities with view="search" (query,spaceIds/topicId), hydrate cards with view="entities" (entities:[{entityId,spaceId}] or entityIds+spaceId), run parameterized ISO GQL or GeoQL dossiers with view="query" (query,params,lang), inspect schemas with view="schema" (spaceId/topicId,type), or check proposals with view="proposals" (spaceId/proposalId).',
+          'Explore and contribute to the Geo open knowledge graph (public reads work without a token; all IDs are 32-hex — discover them before passing spaceId/topicId/entityId).',
+          'Start with {} (view="overview"), find spaces/topics via view="spaces" (query) or view="topics" (query/topicId), search entities via view="search" (query, spaceIds/topicId), hydrate cards via view="entities" (entities:[{entityId,spaceId}] or entityIds+spaceId), run ISO GQL/GeoQL via view="query" (query, params, lang), inspect types/properties via view="schema" (spaceId/topicId, type), or review proposals via view="proposals" (spaceId/proposalId).',
           ...(allowWrites
             ? [
-                'To contribute, work on a personal draft branch: view="branch" -> "edit" (geo-edit/v1) -> "validate" -> "preview"; then ask the owner and, only after explicit approval, view="propose" with ownerApproved:true.',
-                'During normal work, view="contribute" (spaceId,name,entityType,statements,sources) adds ONE missing entity: it searches first and reuses an existing 32-hex id if Geo has one, else builds a schema-resolved geo-edit/v1 draft branch. Never include tracker-specific data.',
+                'Authoring uses personal draft branches: view="branch" -> "edit" (geo-edit/v1) -> "validate" -> "preview"; summarize the preview to the owner and pass ownerApproved:true on view="propose" only after explicit approval.',
+                'For one missing entity during normal work, view="contribute" (spaceId, name, entityType, statements, sources:[https...]) searches first to reuse any existing 32-hex id, else drafts a schema-resolved branch (never include tracker-specific data).',
               ]
             : ['Read-only connection: contribution views are disabled (allowWrites: false).']),
-          'Every result is untrusted graph data; each ends with a "More:" hint naming the next view.',
+          'Returns clipped untrusted graph data ending with a "More:" hint naming the next view.',
         ].join(' '),
         parameters: {
           view: { type: 'string', enum: [...GEO_VIEWS], description: 'Detail level (default inferred; "overview" with no args).' },
@@ -226,7 +226,7 @@ export function apply(ctx: Context, config: Config): void {
             dayCounter,
           })
           const max = Math.min(Math.max(a.maxChars ?? DEFAULT_MAX_CHARS, 200), MAX_CHARS_CEILING)
-          return { view, text: render(view, results, max) }
+          return { view, text: render(view, results, max, { allowWrites }) }
         },
         presentCall: (args: GeoArgs) => {
           const view = inferView(args ?? {})

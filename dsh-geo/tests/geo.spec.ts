@@ -8,6 +8,7 @@ import {
   createManagedGeoClient,
   easiestBounties,
   executeGeoView,
+  filterSchema,
   findExisting,
   GEO_VIEWS,
   type GeoSpaceSchema,
@@ -500,5 +501,99 @@ describe('progressive disclosure & declarative geo-edit/v1 authoring', () => {
     const text = res.value?.text ?? res.content?.map((c) => c.text ?? '').join('\n') ?? JSON.stringify(res)
     expect(text).toContain('Companies')
     expect(text).toContain(UNTRUSTED_NOTE)
+    // Read-only mount (allowWrites: false) must not bait the model into disabled write views.
+    expect(text).not.toContain('view="branch"')
+    expect(text).toContain('view="proposals"')
+  })
+
+  it('validates 32-hex IDs and positive limits early with actionable discovery hints', () => {
+    expect(() => checkViewArgs('search', { query: 'test', spaceId: 'Music' }, true, true))
+      .toThrow(/32-hex Geo ID.*view="spaces"/)
+    expect(() => checkViewArgs('topics', { topicId: 'not-hex' }, true, true))
+      .toThrow(/view="topics"/)
+    expect(() => checkViewArgs('validate', { branchId: 'draft-1' }, true, true))
+      .toThrow(/view="branch"/)
+    expect(() => checkViewArgs('search', { query: 'test', limit: 0 }, true, true))
+      .toThrow(/positive integer/)
+  })
+
+  it('renders clear empty-result guidance, schema fallback samples, status banners, and read-only hints', () => {
+    const emptySearch = render('search', [{ query: 'obscure-band', results: [] }], 2000, { allowWrites: false })
+    expect(emptySearch).toContain('No Geo entities matched "obscure-band"')
+    expect(emptySearch).not.toContain('view="contribute"')
+
+    const emptyBounties = render('bounties', [{ bounties: [] }], 2000, { allowWrites: false })
+    expect(emptyBounties).toContain('No open Easy/Medium Geo bounties available')
+    expect(emptyBounties).not.toContain('view="branch"')
+
+    const readyPreview = render('preview', [{ branch: { id: BRANCH_ID }, diff: {}, readyToPropose: true }], 2000)
+    expect(readyPreview).toContain(`Branch ${BRANCH_ID}: READY TO PROPOSE.`)
+
+    const notReady = render('validate', [{ branch: { id: BRANCH_ID }, diff: { errors: ['missing name'] }, readyToPropose: false }], 2000)
+    expect(notReady).toContain(`Branch ${BRANCH_ID}: NOT ready to propose`)
+
+    const contribProposed = render('contribute', [{ outcome: 'proposed', branchId: BRANCH_ID, proposal: { id: PROPOSAL_ID } }], 2000)
+    expect(contribProposed).toContain(`proposal ${PROPOSAL_ID}`)
+
+    const schemaMiss = filterSchema(SAMPLE_SCHEMA, 'Nonexistent Type') as Record<string, unknown>
+    expect(schemaMiss.note).toContain('No type matched "Nonexistent Type"')
+    expect(schemaMiss.availableTypesSample).toEqual([{ id: ARTIST_TYPE_ID, name: 'Musical Artist' }])
+
+    // Read-only hints never advertise view="branch".
+    for (const v of ['spaces', 'entities', 'query', 'bounties', 'schema'] as const) {
+      expect(hint(v, false)).not.toContain('view="branch"')
+    }
+  })
+
+  it('classifies 402, 403, 404, and 429 relay failures with actionable recovery steps and secret scrubbing', async () => {
+    const secret = 'geo_agt_sensitive_key_999'
+    const managed = createManagedGeoClient({
+      relayUrl: 'https://relay.test',
+      tokenRef: 'GEO_AGENT_TOKEN',
+      credentials: { resolve: async () => ({ value: secret }) },
+    })
+    const deps = {
+      geo: managed.client,
+      resolveToken: managed.resolveToken,
+      requireToken: managed.requireToken,
+      agentAddress: managed.agentAddress,
+      requireOwnerApproval: true,
+      allowWrites: true,
+      autoPropose: true,
+      dailyProposalCap: 5,
+      timeoutMs: 1_000,
+      dayCounter: { key: '', count: 0 },
+    }
+
+    vi.spyOn(internals, 'fetch').mockResolvedValueOnce(
+      jsonResponse({ error: 'payment_required', message: `allotment empty for ${secret}` }, 402),
+    )
+    await expect(executeGeoView('search', { query: 'x' }, deps))
+      .rejects.toThrow(/402 Payment Required.*x402MaxUsd/)
+
+    vi.spyOn(internals, 'fetch').mockResolvedValueOnce(
+      jsonResponse({ error: 'forbidden', message: `denied ${secret}` }, 403),
+    )
+    await expect(executeGeoView('search', { query: 'x' }, deps))
+      .rejects.toThrow(/403 Forbidden.*tokenRef/)
+
+    vi.spyOn(internals, 'fetch').mockResolvedValueOnce(
+      jsonResponse({ error: 'not_found', message: 'space missing' }, 404),
+    )
+    await expect(executeGeoView('spaces', { spaceId: SPACE_ID }, deps))
+      .rejects.toThrow(/404.*never guess hex IDs/)
+
+    vi.spyOn(internals, 'fetch').mockResolvedValueOnce(
+      jsonResponse({ error: 'rate_limited', message: `too fast ${secret}` }, 429, { 'retry-after': '12' }),
+    )
+    let err429: Error | undefined
+    try {
+      await executeGeoView('search', { query: 'x' }, deps)
+    } catch (e) {
+      err429 = e as Error
+    }
+    expect(err429?.message).toContain('429')
+    expect(err429?.message).toContain('retry after 12s')
+    expect(err429?.message).not.toContain(secret)
   })
 })

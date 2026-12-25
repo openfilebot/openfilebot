@@ -653,3 +653,120 @@ describe('seam declarations', () => {
     expect([...havenAol.inject]).toEqual(expect.arrayContaining(['tools', 'wallet']))
   })
 })
+
+describe('UX: bigint-safe gate denials, Bond hints, renderers, and file diagnostics', () => {
+  it('handles bigint InsufficientBalance and MarketCapNotReached without crashing on JSON.stringify', async () => {
+    const { AolRuntime, HavenAolError } = await import('../src/aol.ts')
+    const rt = new AolRuntime({
+      canisterId: '3gzy3-kaaaa-aaaan-q6y6q-cai',
+      icpHost: 'https://icp-api.io',
+      fetchRootKey: false,
+      signGate: async () => ('0x' + 'ab'.repeat(65)) as `0x${string}`,
+    })
+
+    internals.requestV3 = async () => ({
+      err: { InsufficientBalance: { required: 1_000_000n, actual: 250n } },
+    })
+    let balErr: unknown
+    try {
+      await rt.decryptV3({
+        gateMetadataJson: v3meta(),
+        encryptedFileBytes: new Uint8Array([9, 9]),
+        evmAddress: VERIFIER,
+        eip712ChainId: 8453n,
+        eip712VerifyingContract: VERIFIER,
+        nonce: 1n,
+      })
+    } catch (e) {
+      balErr = e
+    }
+    expect(balErr).toBeInstanceOf(HavenAolError)
+    expect((balErr as Error).message).toContain('InsufficientBalance')
+    expect((balErr as Error).message).toContain('250 of 1000000')
+    expect((balErr as Error).message).toContain('get_balances')
+
+    internals.requestV4 = async () => ({
+      err: { MarketCapNotReached: { required: 100n, actual: 42n } },
+    })
+    let mcapErr: unknown
+    try {
+      await rt.decryptV4({
+        gateMetadataJson: v4meta(BOND_ADDRESSES.BaseMainnet as string),
+        encryptedFileBytes: new Uint8Array([9, 9]),
+        evmAddress: VERIFIER,
+        eip712ChainId: 8453n,
+        eip712VerifyingContract: VERIFIER,
+        nonce: 2n,
+      })
+    } catch (e) {
+      mcapErr = e
+    }
+    expect(mcapErr).toBeInstanceOf(HavenAolError)
+    expect((mcapErr as Error).message).toContain('MarketCapNotReached')
+    expect((mcapErr as Error).message).toContain('42 of 100')
+    expect((mcapErr as Error).message).toContain('aol_market_cap')
+  })
+
+  it('surfaces expected Bond address and valid chain names on v4 validation failures', async () => {
+    const { execute } = await harness()
+    const badOracle = await execute('aol_market_cap', {
+      chain: 'BaseMainnet',
+      tokenAddress: TOKEN,
+      oracleAddress: VERIFIER,
+    })
+    expect(badOracle.isError).toBe(true)
+    expect(JSON.stringify(badOracle.content)).toContain(BOND_ADDRESSES.BaseMainnet as string)
+
+    const badChain = await execute('aol_market_cap', {
+      chain: 'Solana',
+      tokenAddress: TOKEN,
+      oracleAddress: BOND_ADDRESSES.BaseMainnet as string,
+    })
+    expect(badChain.isError).toBe(true)
+    expect(JSON.stringify(badChain.content)).toContain('BaseMainnet')
+  })
+
+  it('attaches actionable human summary & next-step guidance alongside JSON outputs', async () => {
+    internals.marketCap = async () => ({ ok: 42n })
+    const { execute } = await harness()
+
+    const v3Info = await execute('aol_gate_info', { gateMetadataJson: v3meta() })
+    expect(v3Info.content).toHaveLength(2)
+    expect((v3Info.content[1] as { text: string }).text).toContain('aol_decrypt')
+
+    const v4Unpinned = await execute('aol_gate_info', { gateMetadataJson: v4meta(VERIFIER) })
+    expect((v4Unpinned.content[1] as { text: string }).text).toContain('WARNING')
+    expect((v4Unpinned.content[1] as { text: string }).text).toContain('#InvalidOracle')
+
+    const epochRes = await execute('aol_epoch', {})
+    expect(epochRes.content).toHaveLength(2)
+    expect((epochRes.content[1] as { text: string }).text).toContain('aol_seal')
+
+    const mcapRes = await execute('aol_market_cap', {
+      chain: 'BaseMainnet',
+      tokenAddress: TOKEN,
+      oracleAddress: BOND_ADDRESSES.BaseMainnet as string,
+    })
+    expect(mcapRes.content).toHaveLength(2)
+    expect((mcapRes.content[1] as { text: string }).text).toContain('42 whole reserve units')
+    expect((mcapRes.content[1] as { text: string }).text).toContain('aol_decrypt')
+  })
+
+  it('gives actionable ENOENT messages when gateMetadataPath or input files do not exist', async () => {
+    const { execute } = await harness()
+    const missingGate = await execute('aol_gate_info', { gateMetadataPath: '/nonexistent/missing.gate.json' })
+    expect(missingGate.isError).toBe(true)
+    expect(JSON.stringify(missingGate.content)).toContain('cannot read gate sidecar')
+
+    const missingSeal = await execute('aol_seal', {
+      path: '/nonexistent/plain.bin',
+      outputPath: '/tmp/out.bin',
+      version: 3,
+      chain: 'BaseMainnet',
+      tokenAddress: TOKEN,
+      threshold: '100',
+    })
+    expect(missingSeal.isError).toBe(true)
+    expect(JSON.stringify(missingSeal.content)).toContain('cannot read input file')
+  })
+})

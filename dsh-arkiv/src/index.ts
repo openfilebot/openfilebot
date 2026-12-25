@@ -28,6 +28,7 @@ import { normalizeHavenWhere, validateHavenWrite } from './haven.ts';
 import type { ArkivEntityRecord } from './types.ts';
 
 export type { ArkivEntityRecord } from './types.ts';
+export { classifyArkivError } from './arkiv.ts';
 export {
   CHAIN_VARIANT_TO_EIP155,
   HAVEN_BTL_FULL_S,
@@ -170,7 +171,11 @@ export class ArkivRuntime {
       } catch {}
     }
     if (!v) v = process.env[ref];
-    if (!v) throw new Error(`dsh-arkiv: credential ${ref} not found (set ${ref} in the credential store or env)`);
+    if (!v) {
+      throw new Error(
+        `dsh-arkiv: signing credential ${ref} not found — set ${ref} (0x + 64-hex private key) in the credential store or environment, or update privateKeyRef in cordis.patch.yml`,
+      );
+    }
     return v;
   }
 
@@ -593,6 +598,14 @@ export const CREATE_RESULT_SCHEMA = {
   },
 } as const;
 
+export const UPDATE_RESULT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    txHash: { type: 'string', required: true },
+  },
+} as const;
+
 /** Array-rooted: entity query returns a JSON list (the registry validates tool output against this schema). */
 export const QUERY_RESULT_SCHEMA = {
   type: 'array',
@@ -665,6 +678,118 @@ export const BATCH_RESULT_SCHEMA = {
   },
 } as const;
 
+/** Read a local JSON payload file with actionable recovery messaging on IO errors. */
+async function readPayloadFile(path: string, tool: string): Promise<Uint8Array> {
+  try {
+    return await readFile(path);
+  } catch (error: unknown) {
+    const code = (error as NodeJS.ErrnoException)?.code ?? 'IO_ERROR';
+    throw new Error(
+      `dsh-arkiv: ${tool} cannot read payload file ${JSON.stringify(path)} (${code}) — pass an existing JSON file via path or pass inline JSON via payload`,
+      { cause: error },
+    );
+  }
+}
+
+function entityLabel(attributes?: Record<string, unknown>): string {
+  const grp = typeof attributes?.grp === 'string' ? attributes.grp : '';
+  const title = typeof attributes?.title === 'string' ? attributes.title : '';
+  if (grp && title) return ` (${grp} "${title}")`;
+  if (grp) return ` (${grp})`;
+  if (title) return ` ("${title}")`;
+  return '';
+}
+
+/** Model-facing renderer for `arkiv_create_entity`. */
+export function renderArkivCreate(
+  args: { attributes?: Record<string, unknown> },
+  value: { key: string; owner?: string; txHash: string },
+): { type: 'text'; text: string }[] {
+  const label = entityLabel(args?.attributes);
+  const replayed = value.txHash.startsWith('unknown:verified-by-query:');
+  const head = replayed
+    ? `${value.key}: already committed${label} (replayed by chain query; ${value.txHash})`
+    : `${value.key}: created${label} tx ${value.txHash}`;
+  return [{
+    type: 'text',
+    text: `${head}\nNext: verify on-chain with arkiv_query({ where: { "$key": "${value.key}" } }) or rewrite later with arkiv_update_entity.`,
+  }];
+}
+
+/** Model-facing renderer for `arkiv_update_entity`. */
+export function renderArkivUpdate(
+  args: { key?: string; attributes?: Record<string, unknown>; expiresIn?: number },
+  value: { txHash: string },
+): { type: 'text'; text: string }[] {
+  const key = args?.key ?? '(entity)';
+  const label = entityLabel(args?.attributes);
+  const expiry = args?.expiresIn !== undefined ? `, expiry extended ${args.expiresIn}s` : '';
+  return [{
+    type: 'text',
+    text: `${key}: updated${label} tx ${value.txHash}${expiry}\nNext: verify the rewritten record with arkiv_query({ where: { "$key": "${key}" } }).`,
+  }];
+}
+
+/** Model-facing renderer for `arkiv_create_entities`. */
+export function renderArkivBatch(
+  args: { entities?: Array<{ attributes?: Record<string, unknown> }> },
+  value: Array<{ key: string; txHash: string }>,
+): { type: 'text'; text: string }[] {
+  const lines = value.map((hit, index) => {
+    const label = entityLabel(args?.entities?.[index]?.attributes);
+    return `${hit.key}: created tx ${hit.txHash}${label}`;
+  });
+  const sharedTx = value[0]?.txHash;
+  const header = sharedTx !== undefined
+    ? `Created ${value.length} Arkiv ${value.length === 1 ? 'entity' : 'entities'} (tx ${sharedTx}):`
+    : `Created ${value.length} Arkiv entities:`;
+  lines.unshift(header);
+  lines.push('Next: verify minted records with arkiv_query (by "$key", "sha256_ct", or "series_ref").');
+  return [{ type: 'text', text: lines.join('\n') }];
+}
+
+/** Model-facing renderer for `arkiv_query`. */
+export function renderArkivQuery(
+  args: { where?: Record<string, unknown>; limit?: number },
+  value: Record<string, unknown>[],
+): { type: 'text'; text: string }[] {
+  const filterEntries = Object.entries(args?.where ?? {});
+  const filterSummary = filterEntries.length > 0 ? JSON.stringify(args.where) : '(all entities)';
+  if (value.length === 0) {
+    const guidance = filterEntries.length > 0
+      ? 'Check type-exact filters (gate_type/gate_chain/gate_epoch/mime/drip_idx/mcap_usd must be numbers; system keys use "$key"/"$owner"/"$creator") or broaden/omit where.'
+      : 'No entities exist yet on this chain — create one with arkiv_create_entity.';
+    return [{
+      type: 'text',
+      text: `No Arkiv entities matched ${filterSummary}.\n${guidance}`,
+    }];
+  }
+  const summaryLines = value.map((hit, idx) => {
+    const attrs = (hit.attributes ?? {}) as Record<string, unknown>;
+    const grp = typeof attrs.grp === 'string' ? attrs.grp : 'unknown-grp';
+    const title = typeof attrs.title === 'string' ? ` "${attrs.title}"` : '';
+    const gate = attrs.gate_type !== undefined
+      ? ` [v${String(attrs.gate_type)} gate${typeof attrs.gate_token === 'string' ? ` ${attrs.gate_token}` : ''}]`
+      : ' [clear]';
+    const bytes = typeof hit.payloadBytes === 'number' ? `, ${hit.payloadBytes}B` : '';
+    return `${idx + 1}. ${String(hit.key ?? '?')} — ${grp}${title}${gate}${bytes}`;
+  });
+  const limitNote = args?.limit !== undefined && value.length >= args.limit
+    ? ` (reached limit=${args.limit}; raise limit or narrow where if more may exist)`
+    : '';
+  return [{
+    type: 'text',
+    text: [
+      `Found ${value.length} Arkiv ${value.length === 1 ? 'entity' : 'entities'} matching ${filterSummary}${limitNote}:`,
+      ...summaryLines,
+      '',
+      JSON.stringify(value, null, 2),
+      '',
+      'Next: use arkiv_update_entity({ key, ... }) to rewrite a record, or inspect gate terms with aol_gate_info.',
+    ].join('\n'),
+  }];
+}
+
 export function apply(ctx: Context, config: Config): void {
   const arkiv = new ArkivRuntime(ctx, config.wallet, { privateKeyRef: config.privateKeyRef, rpcUrl: config.rpcUrl, chainId: config.chainId, accessKeyRef: config.accessKeyRef });
   ctx.provide('arkiv', arkiv);
@@ -675,89 +800,130 @@ export function apply(ctx: Context, config: Config): void {
 
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'arkiv_create_entity',
-    description: 'Create a Haven Arkiv entity (ARKIV_FORMAT v2.3.0 — enforced before signing). Attributes: grp (haven.video.full / haven.audio.full / haven.image.full / haven.text.full / haven.file.full / haven.video.drip.series / haven.video.drip.part, or custom dot hierarchy), title, gate corpus (gate_type 1|3|4 numeric, gate_token 0x, gate_chain EIP id, gate_threshold as u256: safe-integer number or decimal string, must equal gate JSON threshold and be > 0 (free ships clear: fcid, no gate corpus); gate_epoch for v3 — NOT epoch), sha256_ct (64 hex), mime enum 0-14 only (no duration_s/duration keys on generic groups; MIME strings ride payload ct instead), dur_s video-only. Payload is JSON: piece (encrypted) XOR fcid (clear), gate JSON string (version == gate_type, threshold > 0), size/pt_hash/vlm/seg/codecs/src/creator/phash/attn, plus name (+ct when MIME has no enum code) on audio/generic groups. Drip series payload is {targets, creator?, mime?}; drip parts carry series_ref + mcap_usd. Deleted v1.x keys are rejected. expiresIn seconds (defaults 4w full/generic, 52w series, 12w parts).',
+    description:
+      'Create one Haven Arkiv entity (ARKIV_FORMAT v2.3.0, validated before signing). '
+      + 'Pass contentType:"application/json", attributes (grp, title, sha256_ct, plus numeric gate_type 1|3, gate_token, gate_chain, gate_threshold > 0, and gate_epoch for v3 when gated; or drip series/part coordinates), '
+      + 'and JSON payload via path or payload (piece + gate JSON for sealed content, XOR fcid for clear free content; name required on audio/image/text/file/custom groups; expiresIn must be even seconds, defaults 4w full, 52w series, 12w parts). '
+      + 'Returns { key, owner, txHash }. '
+      + 'Next: check duplicates or read back with arkiv_query; for multi-record releases (e.g. drip parts), use arkiv_create_entities for one atomic tx; rewrite later with arkiv_update_entity.',
     parameters: {
-      path: { type: 'string', description: 'Local file holding the JSON payload. Exactly one of path or payload.' },
-      payload: { type: 'string', description: 'JSON payload string (utf8) if no file. Exactly one of path or payload.' },
-      contentType: { type: 'string', description: 'Must be application/json (Haven entities are JSON records)', required: true } as any,
-      attributes: { type: 'object', additionalProperties: true, description: 'Haven attributes Record<string, unknown> (grp/title/gate corpus/sha256_ct/mime/dur_s or drip coordinates)', required: true } as any,
-      expiresIn: { type: 'number', description: 'Seconds until expiry (default per group: 4w full/generic, 52w series, 12w parts)' } as any,
+      path: { type: 'string', description: 'Local JSON payload file path. Pass exactly one of path or payload.' },
+      payload: { type: 'string', description: 'Inline UTF-8 JSON payload string (piece+gate XOR fcid). Pass exactly one of path or payload.' },
+      contentType: { type: 'string', description: 'Must be "application/json" (Haven entities are JSON records).', required: true } as any,
+      attributes: { type: 'object', additionalProperties: true, description: 'Haven attributes (grp, title, sha256_ct, mime 0-14, video-only dur_s, and gate corpus or drip coordinates; deleted v1.x keys rejected).', required: true } as any,
+      expiresIn: { type: 'number', description: 'Optional lifetime in even seconds (2s block multiple; defaults: 4w full/generic, 52w series, 12w parts).' } as any,
     },
-    output: { schema: CREATE_RESULT_SCHEMA, render: (_args, value) => [{ type: 'text', text: `${(value as any).key}: created tx ${(value as any).txHash}` }] },
-    async execute(args: { path?: string; payload?: string; contentType: string; attributes?: Record<string, unknown>; expiresIn?: number }, exec): Promise<{ key: string; owner: string; txHash: string }> {
-      if ((args.path === undefined) === (args.payload === undefined)) throw new Error('provide exactly one of path or payload');
-      const payload = args.path !== undefined ? await readFile(args.path) : Buffer.from(args.payload as string, 'utf8');
+    output: {
+      schema: CREATE_RESULT_SCHEMA,
+      render: (args, value) => renderArkivCreate(args as { attributes?: Record<string, unknown> }, value as { key: string; owner: string; txHash: string }),
+    },
+    async execute(args: { path?: string; payload?: string; contentType: string; attributes?: Record<string, unknown>; expiresIn?: number }): Promise<{ key: string; owner: string; txHash: string }> {
+      if ((args.path === undefined) === (args.payload === undefined)) {
+        throw new Error('dsh-arkiv: arkiv_create_entity requires exactly one of path or payload');
+      }
+      const payload = args.path !== undefined ? await readPayloadFile(args.path, 'arkiv_create_entity') : Buffer.from(args.payload as string, 'utf8');
       console.log(`[arkiv_create_entity] called src=${args.path ?? `inline(${payload.length}B)`} ${payloadPointer(payload)}`);
-      const record = await arkiv.createEntity({ payload, contentType: args.contentType, attributes: args.attributes, expiresIn: args.expiresIn });
+      const record = await arkiv.createEntity({
+        payload,
+        contentType: args.contentType,
+        ...(args.attributes !== undefined ? { attributes: args.attributes } : {}),
+        ...(args.expiresIn !== undefined ? { expiresIn: args.expiresIn } : {}),
+      });
       // Project to the declared output shape: the full record carries payload
       // bytes that are neither JSON nor model-meaningful, and the registry
       // rejects undeclared keys under additionalProperties:false.
       console.log(`[arkiv_create_entity] done key=${record.key} txHash=${record.txHash} ${payloadPointer(payload)}`);
       return { key: record.key as string, owner: record.owner as string, txHash: record.txHash as string };
     },
-    presentCall: args => ({ card: 'generic', title: `Create Arkiv entity ${args.path ? basename(args.path) : 'payload'}`, kind: 'execute' }),
+    presentCall: args => {
+      const attrs = args.attributes as Record<string, unknown> | undefined;
+      const label = args.path ? basename(args.path) : (typeof attrs?.title === 'string' ? attrs.title : 'payload');
+      return { card: 'generic', title: `Create Arkiv entity ${label}`, kind: 'execute' };
+    },
   })));
 
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'arkiv_update_entity',
-    description: 'Rewrite a Haven Arkiv entity (same ARKIV_FORMAT v2.3.0 shape as create — send the complete record, not a sparse patch). Validated before signing.',
+    description:
+      'Rewrite an existing Haven Arkiv entity in full (ARKIV_FORMAT v2.3.0, validated before signing — send the complete record, not a sparse patch). '
+      + 'Pass the 0x entity key (from arkiv_create_entity or arkiv_query), contentType:"application/json", complete attributes, and complete JSON payload via path or payload, plus optional expiresIn (even seconds) to extend expiry. '
+      + 'Returns { txHash }. Next: verify the rewritten entity with arkiv_query({ where: { "$key": key } }).',
     parameters: {
-      key: { type: 'string', required: true, description: 'Entity key 0x...' },
-      path: { type: 'string', description: 'Local file holding the new JSON payload' } as any,
-      payload: { type: 'string', description: 'New JSON payload string if no file' } as any,
-      contentType: { type: 'string', required: true, description: 'Must be application/json' } as any,
-      attributes: { type: 'object', additionalProperties: true, description: 'Complete Haven attributes for the rewritten record', required: true } as any,
-      expiresIn: { type: 'number', description: 'Extend expiry seconds (default per group)' } as any,
+      key: { type: 'string', required: true, description: 'Existing Arkiv entity key (0x… from arkiv_create_entity or arkiv_query).' },
+      path: { type: 'string', description: 'Local JSON file holding the complete replacement payload. Pass exactly one of path or payload.' } as any,
+      payload: { type: 'string', description: 'Inline UTF-8 JSON replacement payload string. Pass exactly one of path or payload.' } as any,
+      contentType: { type: 'string', required: true, description: 'Must be "application/json".' } as any,
+      attributes: { type: 'object', additionalProperties: true, description: 'Complete Haven attributes for the rewritten record (replaces prior attributes).', required: true } as any,
+      expiresIn: { type: 'number', description: 'Optional new lifetime in even seconds to extend entity expiry.' } as any,
     },
-    output: { schema: { type: 'object', additionalProperties: true } as any, render: (_args, v) => [{ type: 'text', text: JSON.stringify(v) }] },
-    async execute(args: { key: string; path?: string; payload?: string; contentType: string; attributes?: Record<string, unknown>; expiresIn?: number }, exec) {
-      const p = args.path !== undefined ? await readFile(args.path) : Buffer.from(args.payload ?? '', 'utf8');
-      console.log(`[arkiv_update_entity] called key=${args.key} src=${args.path ?? `inline(${p.length}B)`} ${payloadPointer(p)}`);
-      const updated = await arkiv.updateEntity({ key: args.key as `0x${string}`, payload: p, contentType: args.contentType, attributes: args.attributes, expiresIn: args.expiresIn });
-      console.log(`[arkiv_update_entity] done key=${args.key} txHash=${updated.txHash} ${payloadPointer(p)}`);
-      return updated;
+    output: {
+      schema: UPDATE_RESULT_SCHEMA,
+      render: (args, value) => renderArkivUpdate(args as { key?: string; attributes?: Record<string, unknown>; expiresIn?: number }, value as { txHash: string }),
+    },
+    async execute(args: { key: string; path?: string; payload?: string; contentType: string; attributes?: Record<string, unknown>; expiresIn?: number }): Promise<{ txHash: string }> {
+      if (typeof args.key !== 'string' || !/^0x[0-9a-fA-F]+$/.test(args.key.trim())) {
+        throw new Error(`dsh-arkiv: arkiv_update_entity requires a valid 0x entity key (get one from arkiv_create_entity or arkiv_query), got ${JSON.stringify(args.key)}`);
+      }
+      if ((args.path === undefined) === (args.payload === undefined)) {
+        throw new Error('dsh-arkiv: arkiv_update_entity requires exactly one of path or payload');
+      }
+      const key = args.key.trim() as `0x${string}`;
+      const p = args.path !== undefined ? await readPayloadFile(args.path, 'arkiv_update_entity') : Buffer.from(args.payload as string, 'utf8');
+      console.log(`[arkiv_update_entity] called key=${key} src=${args.path ?? `inline(${p.length}B)`} ${payloadPointer(p)}`);
+      const updated = await arkiv.updateEntity({
+        key,
+        payload: p,
+        contentType: args.contentType,
+        ...(args.attributes !== undefined ? { attributes: args.attributes } : {}),
+        ...(args.expiresIn !== undefined ? { expiresIn: args.expiresIn } : {}),
+      });
+      console.log(`[arkiv_update_entity] done key=${key} txHash=${updated.txHash} ${payloadPointer(p)}`);
+      return { txHash: updated.txHash };
     },
     presentCall: args => ({ card: 'generic', title: `Update Arkiv ${args.key}`, kind: 'execute' }),
   })));
 
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'arkiv_create_entities',
-    description: 'Create N Haven Arkiv entities in ONE chain transaction (atomic all-or-nothing — for multi-record releases like a drip series plus its parts). Every record validates exactly like arkiv_create_entity before anything is sent; one bad record rejects the whole batch. Singletons behave as one create.',
+    description:
+      'Create N Haven Arkiv entities atomically in ONE chain transaction (all-or-nothing — ideal for multi-record releases such as drip parts linked to a series). '
+      + 'Pass an ordered entities array where each item matches arkiv_create_entity ({ path | payload, contentType:"application/json", attributes, expiresIn? }); every item validates before broadcast so one bad item aborts the batch with zero gas spent. '
+      + 'Returns [{ key, txHash }] in input order under the shared txHash (singletons delegate to arkiv_create_entity). '
+      + 'Next: read back minted entities with arkiv_query (e.g. by "$key", "sha256_ct", or "series_ref").',
     parameters: {
       entities: {
         type: 'array',
         required: true,
-        description: 'Records in mint order: each {path|payload, contentType:"application/json", attributes, expiresIn?} like arkiv_create_entity.',
+        description: 'Ordered entity records to mint in one atomic transaction.',
         items: {
           type: 'object',
           additionalProperties: false,
           properties: {
-            path: { type: 'string', description: 'Local file holding the JSON payload. Exactly one of path or payload per record.' },
-            payload: { type: 'string', description: 'JSON payload string (utf8) if no file.' },
-            contentType: { type: 'string', description: 'Must be application/json', required: true },
-            attributes: { type: 'object', additionalProperties: true, description: 'Haven attributes for this record', required: true },
-            expiresIn: { type: 'number', description: 'Seconds until expiry (default per group)' },
+            path: { type: 'string', description: 'Local JSON payload file path. Exactly one of path or payload per record.' },
+            payload: { type: 'string', description: 'Inline UTF-8 JSON payload string. Exactly one of path or payload per record.' },
+            contentType: { type: 'string', description: 'Must be "application/json".', required: true },
+            attributes: { type: 'object', additionalProperties: true, description: 'Haven attributes for this record (ARKIV_FORMAT v2.3.0).', required: true },
+            expiresIn: { type: 'number', description: 'Optional lifetime in even seconds (defaults per group).' },
           },
         },
       } as any,
     },
     output: {
       schema: BATCH_RESULT_SCHEMA,
-      render: (_args, value) => [{
-        type: 'text',
-        text: (value as Array<{ key: string; txHash: string }>).map(hit => `${hit.key}: created tx ${hit.txHash}`).join('\n'),
-      }],
+      render: (args, value) => renderArkivBatch(args as { entities?: Array<{ attributes?: Record<string, unknown> }> }, value as Array<{ key: string; txHash: string }>),
     },
     async execute(args: { entities: Array<{ path?: string; payload?: string; contentType: string; attributes?: Record<string, unknown>; expiresIn?: number }> }): Promise<Array<{ key: string; txHash: string }>> {
-      if (!Array.isArray(args.entities) || args.entities.length === 0) throw new Error('provide at least one entity');
+      if (!Array.isArray(args.entities) || args.entities.length === 0) {
+        throw new Error('dsh-arkiv: arkiv_create_entities requires at least one entity in entities[]');
+      }
       console.log(`[arkiv_create_entities] called count=${args.entities.length}`);
       const records: Array<{ payload: Uint8Array; contentType: string; attributes?: Record<string, unknown>; expiresIn?: number }> = [];
       for (const [index, entry] of args.entities.entries()) {
         if ((entry.path === undefined) === (entry.payload === undefined)) {
-          throw new Error(`entity ${index}: provide exactly one of path or payload`);
+          throw new Error(`dsh-arkiv: entity ${index} requires exactly one of path or payload`);
         }
         records.push({
-          payload: entry.path !== undefined ? await readFile(entry.path) : Buffer.from(entry.payload as string, 'utf8'),
+          payload: entry.path !== undefined ? await readPayloadFile(entry.path, `arkiv_create_entities[${index}]`) : Buffer.from(entry.payload as string, 'utf8'),
           contentType: entry.contentType,
           ...(entry.attributes !== undefined ? { attributes: entry.attributes } : {}),
           ...(entry.expiresIn !== undefined ? { expiresIn: entry.expiresIn } : {}),
@@ -772,14 +938,27 @@ export function apply(ctx: Context, config: Config): void {
 
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'arkiv_query',
-    description: 'Query Haven Arkiv entities by attributes (all filters ANDed). Comparisons are type-exact: numbers stay numbers (gate_type 4, not "4"), hex is lowercased, series_ref matches the series entity key.',
+    description:
+      'Query Haven Arkiv entities by attributes (all filters ANDed; read-only, no gas). '
+      + 'Pass optional where filters and limit: numeric attributes (gate_type, gate_chain, gate_epoch, mime, dur_s, drip_idx, mcap_usd) must be numbers; hex values (gate_token, sha256_ct, series_ref) normalize automatically; system fields use "$key", "$owner", "$creator", "$expiresAt". '
+      + 'Returns lossless JSON records with key, owner, attributes, expiresAt, and payload pointer (payloadSha256 + payloadBytes). '
+      + 'Next: check for duplicates before arkiv_create_entity, rewrite a hit via arkiv_update_entity, or inspect gate terms via aol_gate_info.',
     parameters: {
-      where: { type: 'object', additionalProperties: true, description: 'Attribute filter, e.g. {grp:"haven.video.full", gate_type:3} or {sha256_ct:"<64 hex>"}' } as any,
-      limit: { type: 'number', description: 'Max results' } as any,
+      where: { type: 'object', additionalProperties: true, description: 'Attribute filter (all keys ANDed), e.g. { grp: "haven.video.full", gate_type: 3 }, { sha256_ct: "<64 hex>" }, or { "$key": "0x…" }.' } as any,
+      limit: { type: 'number', description: 'Optional positive integer max results.' } as any,
     },
-    output: { schema: QUERY_RESULT_SCHEMA, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value, null, 2) }] },
-    async execute(args: { where?: Record<string, unknown>; limit?: number }, exec): Promise<Record<string, unknown>[]> {
-      const hits = await arkiv.queryEntities({ where: args.where, limit: args.limit });
+    output: {
+      schema: QUERY_RESULT_SCHEMA,
+      render: (args, value) => renderArkivQuery(args as { where?: Record<string, unknown>; limit?: number }, value as Record<string, unknown>[]),
+    },
+    async execute(args: { where?: Record<string, unknown>; limit?: number }): Promise<Record<string, unknown>[]> {
+      if (args.limit !== undefined && (!Number.isInteger(args.limit) || args.limit <= 0)) {
+        throw new Error(`dsh-arkiv: arkiv_query limit must be a positive integer, got ${JSON.stringify(args.limit)}`);
+      }
+      const hits = await arkiv.queryEntities({
+        ...(args.where !== undefined ? { where: args.where } : {}),
+        ...(args.limit !== undefined ? { limit: args.limit } : {}),
+      });
       return hits.map(toJsonSafeRecord);
     },
     presentCall: args => ({ card: 'generic', title: `Query Arkiv ${JSON.stringify(args.where ?? {})}`, kind: 'read' }),

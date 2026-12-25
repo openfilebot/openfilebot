@@ -381,15 +381,17 @@ export async function saveReceiptLedger(
   return merged
 }
 
-/** Human-readable canister refusal (fairhaven `describeAttestError` precedent). */
+/** Human-readable canister refusal with recovery guidance (fairhaven `describeAttestError` precedent). */
 export function describeAttestError(err: Record<string, unknown>): string {
   if ('InsufficientBalance' in err) {
     const e = err.InsufficientBalance as { required: bigint; actual: bigint }
-    return `wallet holds ${e.actual.toString()} of the ${e.required.toString()} required`
+    return `wallet holds ${e.actual.toString()} of the ${e.required.toString()} required — fund the wallet on the gate chain or verify balances with get_balances`
   }
-  if ('EvmRpcError' in err) return `canister could not read the gate chain (${String(err.EvmRpcError)})`
-  if ('InvalidSignature' in err) return `canister rejected the wallet signature (${String(err.InvalidSignature)})`
-  if ('NonceAlreadyUsed' in err) return 'nonce reused'
+  if ('EvmRpcError' in err) return `canister could not read the gate chain (${String(err.EvmRpcError)}) — transient RPC failure; retry shortly`
+  if ('InvalidSignature' in err) return `canister rejected the wallet signature (${String(err.InvalidSignature)}) — ensure dsh-wallet-ethereum uses provider: "raw" (raw EIP-712 signDigest)`
+  if ('NonceAlreadyUsed' in err) return 'nonce reused — omit nonce so a fresh 256-bit single-use nonce is generated'
+  if ('InvalidThreshold' in err) return 'threshold must be > 0 (free content ships clear without attestation)'
+  if ('InvalidAddress' in err) return `invalid address (${String(err.InvalidAddress)}) — check tokenAddress and wallet address`
   const k = Object.keys(err)[0] ?? 'unknown'
   return `canister refused: ${k}${typeof err[k] === 'string' ? ` (${err[k] as string})` : ''}`
 }
