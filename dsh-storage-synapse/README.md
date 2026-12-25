@@ -2,10 +2,10 @@
 
 Filecoin Onchain Cloud pinning & Filecoin Pay rail for DeepSeek Harness:
 a `ctx.synapse` seam (store / retrieve / pin / pin-status / paymentStatus /
-fund over Filecoin Warm Storage) plus four model-facing tools — `synapse_pin`,
-`synapse_pin_status`, `synapse_payment_status`, and `synapse_fund` — so any
-agent can inspect storage finances, fund Warm Storage from wallet USDFC, and
-pin files reliably.
+fund over Filecoin Warm Storage) plus five model-facing tools — `synapse_pin`,
+`synapse_pin_status`, `synapse_list_pins`, `synapse_payment_status`, and
+`synapse_fund` — so any agent can inspect storage finances, fund Warm Storage
+from wallet USDFC, and pin files reliably.
 
 ## Signing & Custody (builds on `dsh-wallet`)
 
@@ -64,8 +64,17 @@ dsh plugin --profile <name> add /path/to/dsh-wallet /path/to/dsh-wallet-ethereum
 
 - `synapse_pin` — upload + pin a local file `path` (returns root CID + CommP
   `pieceCid`), or verify/renew an existing `cid`. Preflights and auto-funds
-  Filecoin Pay from wallet USDFC when `autoFund` is enabled.
-- `synapse_pin_status` — check live PDP liveness for a pinned CID.
+  Filecoin Pay from wallet USDFC when `autoFund` is enabled. The pin is
+  tracked durably under an id (`pin_…`): `waitMs` bounds the inline wait for
+  live verification (default 30s); past the budget the call returns
+  `pending_verification` — the host wakes the owning session when the pin
+  verifies, so the model never polls in a loop and never re-submits blindly.
+- `synapse_pin_status` — check live PDP liveness for a pinned CID, or poll a
+  tracked pin by its durable `id` (terminal results replay from the record
+  store, even after a restart).
+- `synapse_list_pins` — list this session's pending pins, refreshed live.
+  Rediscover pins whose id was lost (e.g. to context compaction) instead of
+  re-submitting.
 - `synapse_payment_status` — read-only inspection of wallet gas, wallet USDFC,
   Filecoin Pay contract balances (deposited / locked / available), Warm Storage
   approval, runway, and optional per-file upload cost estimate.
@@ -75,7 +84,9 @@ dsh plugin --profile <name> add /path/to/dsh-wallet /path/to/dsh-wallet-ethereum
 
 ## Events
 
-- `synapse/pinned` `{ cid }` — emitted at the commit point of every pin.
+- `synapse/pinned` `{ cid, pieceCid, redundancy }` — emitted only when a pin
+  is verified live (redundancy > 0); committed-but-unfindable pieces park in
+  `pending_verification` and emit nothing until a provider confirms them.
 - `synapse/funded` `{ address, network, chain, depositedUsdfc, totalDepositedUsdfc, allowancesUpdated, txHash, allowanceTxHash, reason }` — emitted when USDFC is deposited into Filecoin Pay or Warm Storage allowances are updated.
 
 ## Piece shape (readers only play single-block)

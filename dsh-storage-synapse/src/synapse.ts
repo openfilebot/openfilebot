@@ -20,6 +20,11 @@
  * never withdraws), and preflight + policy-bounded auto-funding before uploads.
  */
 
+import { classifySynapseError, SynapseError, toSynapseError } from './errors.ts'
+
+export { classifySynapseError, SynapseError, toSynapseError } from './errors.ts'
+export type { SynapseErrorClass, SynapseErrorCode } from './errors.ts'
+
 export type Cid = string
 
 /**
@@ -53,6 +58,10 @@ export interface StoreOptions {
   digest?: Uint8Array | undefined
   /** Optional precomputed byte length paired with `digest`. */
   size?: number | undefined
+  /** FBL only: leaf PieceCIDs committed by an earlier interrupted attempt for this content (resume — those leaves are not re-uploaded). */
+  knownLeafPieces?: readonly string[] | undefined
+  /** FBL only: awaited after each newly stored leaf so the caller can checkpoint progress. */
+  onLeafStored?: ((index: number, total: number, leafPieceCid: string) => void | Promise<void>) | undefined
 }
 
 export interface PinStatus {
@@ -287,12 +296,13 @@ export function decorateLockupError(error: unknown, address?: string): Error | n
     ? shortfall.minimumRequired - shortfall.available
     : 0n
   const who = address ? ` for ${address}` : ''
-  return new Error(
+  return new SynapseError(
     `dsh-storage-synapse: insufficient USDFC locked in Filecoin Pay${who} — `
     + `Warm Storage requires ${formatFixed18(shortfall.minimumRequired)} USDFC available, `
     + `only ${formatFixed18(shortfall.available)} USDFC is available `
     + `(shortfall ${formatFixed18(missing)} USDFC; native FIL gas cannot pay for storage). `
     + `Call synapse_payment_status to inspect wallet vs. Filecoin Pay balances, or synapse_fund to deposit USDFC.`,
+    { code: 'SYNAPSE_PAYMENT', permanent: true },
     { cause: error instanceof Error ? error : undefined },
   )
 }
@@ -305,8 +315,7 @@ export function decorateLockupError(error: unknown, address?: string): Error | n
  * first attempt may have locked funds.
  */
 export function isProviderSelectionError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error ?? '')
-  return message.includes('No endorsed provider available')
+  return classifySynapseError(error).code === 'SYNAPSE_PROVIDER_SELECTION'
 }
 
 /**
@@ -946,7 +955,11 @@ export class FilecoinBackend {
       : await fbl.leafSourceForFile(input.path, dataLength)
     console.log(`[synapse] FBL layout: ${dataLength} bytes -> ${source.count} leaf pieces + manifest`)
     // One funding preflight for the whole file before any bytes move.
-    await this.preflightUploadFunding(await this.ensureSynapse(), dataLength)
+    try {
+      await this.preflightUploadFunding(await this.ensureSynapse(), dataLength)
+    } catch (preflightError: unknown) {
+      throw decorateLockupError(preflightError) ?? toSynapseError(preflightError)
+    }
     const { createHash } = await import('node:crypto')
     const res = await fbl.storeAsFbl(source, {
       storeLeaf: async bytes => await this.storeSingle(
@@ -957,7 +970,9 @@ export class FilecoinBackend {
           () => car, car.length, rootCidStr, { ...(opts?.signal ? { signal: opts.signal } : {}), gate: opts?.gate }, CID.parse(rootCidStr))
         return { pieceCid: stored.pieceCid }
       },
-    })
+    }, opts?.knownLeafPieces || opts?.onLeafStored
+      ? { knownLeafPieces: opts.knownLeafPieces, onLeafStored: opts.onLeafStored }
+      : undefined)
     await this.ensureLedger()
     const prior = this.pieces.get(res.cid)
     this.pieces.set(res.cid, {
@@ -1017,7 +1032,11 @@ export class FilecoinBackend {
     // Preflight gas, Warm Storage allowances, and Filecoin Pay capacity BEFORE
     // streaming bytes to any storage provider (auto-funding from wallet USDFC
     // by default within maxAutoFundUsdfc).
-    await this.preflightUploadFunding(synapse, carByteLength)
+    try {
+      await this.preflightUploadFunding(synapse, carByteLength)
+    } catch (preflightError: unknown) {
+      throw decorateLockupError(preflightError) ?? toSynapseError(preflightError)
+    }
     const rootCid: any = parsedRoot ?? CID.parse(rootCidStr)
     const log = (lvl: string, ...a: any[]) => { try { console.log(`[synapse:${lvl}]`, ...a) } catch {} }
     const logger: any = { debug: (...a: any[]) => log('debug', ...a), info: (...a: any[]) => log('info', ...a), warn: (...a: any[]) => log('warn', ...a), error: (...a: any[]) => log('error', ...a) }
@@ -1046,10 +1065,10 @@ export class FilecoinBackend {
         try {
           result = await this.runUpload(executeUpload, synapse, openCarData, rootCid, baseOpts, undefined, 'fallback-no-exclusions')
         } catch (fallbackError: unknown) {
-          throw decorateLockupError(fallbackError) ?? fallbackError
+          throw decorateLockupError(fallbackError) ?? toSynapseError(fallbackError)
         }
       } else {
-        throw decorateLockupError(primaryError) ?? primaryError
+        throw decorateLockupError(primaryError) ?? toSynapseError(primaryError)
       }
     }
     const cid: string = rootCidStr || result?.cid || result?.rootCid || ''
@@ -1140,41 +1159,68 @@ export class FilecoinBackend {
    * rather than guess. Fail-soft throughout: an unreadable network is
    * unhealthy, never an exception.
    */
+  /** Live-probe every piece carrying `entry` (manifest + all FBL leaves) across approved providers. */
+  private async probeEntryLive(entry: PieceLedgerEntry): Promise<boolean> {
+    const { findPiece } = await import('@filoz/synapse-core/sp')
+    const { from: pieceFrom } = await import('@filoz/synapse-core/piece')
+    const urls = await this.providerUrls(entry.providerId)
+    const live = async (pieceCid: string): Promise<boolean> => {
+      const piece = pieceFrom(pieceCid)
+      for (const serviceURL of urls) {
+        try {
+          await findPiece({ serviceURL, pieceCid: piece, timeout: 15000 })
+          return true
+        } catch {
+          // This provider doesn't hold it — try the next.
+        }
+      }
+      return false
+    }
+    // An FBL file is pinned only when its manifest AND every leaf are live.
+    const required = [entry.pieceCid, ...(entry.layout === 'fbl-v1' ? entry.leafPieces ?? [] : [])]
+    for (const pieceCid of required) {
+      if (!(await live(pieceCid))) return false
+    }
+    return true
+  }
+
   async checkPin(cid: Cid): Promise<PinStatus> {
     const notPinned = { cid, provider: 'filecoin', expiresAt: -1, redundancy: 0 }
     try {
       await this.ensureLedger()
       const entry = this.pieces.get(cid)
       if (!entry) return notPinned
-      const { findPiece } = await import('@filoz/synapse-core/sp')
-      const { from: pieceFrom } = await import('@filoz/synapse-core/piece')
-      const urls = await this.providerUrls(entry.providerId)
-      const live = async (pieceCid: string): Promise<boolean> => {
-        const piece = pieceFrom(pieceCid)
-        for (const serviceURL of urls) {
-          try {
-            await findPiece({ serviceURL, pieceCid: piece, timeout: 15000 })
-            return true
-          } catch {
-            // This provider doesn't hold it — try the next.
-          }
-        }
-        return false
-      }
-      // An FBL file is pinned only when its manifest AND every leaf are live.
-      const required = [entry.pieceCid, ...(entry.layout === 'fbl-v1' ? entry.leafPieces ?? [] : [])]
-      let allLive = true
-      for (const pieceCid of required) {
-        if (!(await live(pieceCid))) { allLive = false; break }
-      }
-      if (allLive) {
-        console.log(`[synapse] checkPin ${cid} pinned (piece ${entry.pieceCid}, ${required.length} piece(s))`)
+      if (await this.probeEntryLive(entry)) {
+        const required = 1 + (entry.layout === 'fbl-v1' ? entry.leafPieces?.length ?? 0 : 0)
+        console.log(`[synapse] checkPin ${cid} pinned (piece ${entry.pieceCid}, ${required} piece(s))`)
         return { cid, provider: 'filecoin', expiresAt: 0, redundancy: 1, pieceCid: entry.pieceCid }
       }
     } catch (e: any) {
       console.log(`[synapse] checkPin ${cid} unreadable (${e?.message ?? e}) — reporting not pinned`)
     }
     return notPinned
+  }
+
+  /**
+   * Three-way liveness verdict for pending-verification parking: `pinned`
+   * (every piece confirmed live), `absent` (ledger knows the piece but no
+   * provider confirms it — including unknown CIDs, which cannot be probed
+   * at all), or `unreachable` (the provider set itself cannot be read, so
+   * absence proves nothing). Never throws.
+   */
+  async verifyPin(cid: Cid): Promise<'pinned' | 'absent' | 'unreachable'> {
+    try {
+      await this.ensureLedger()
+      const entry = this.pieces.get(cid)
+      if (!entry) return 'absent'
+      try {
+        return (await this.probeEntryLive(entry)) ? 'pinned' : 'absent'
+      } catch {
+        return 'unreachable'
+      }
+    } catch {
+      return 'unreachable'
+    }
   }
 
   /** Approved providers' PDP URLs, recorded provider first (fresh list every call — the set shifts). */

@@ -219,10 +219,23 @@ export interface FblStoreDeps {
   storeManifest(car: Uint8Array, rootCid: string): Promise<{ pieceCid?: string | undefined }>
 }
 
+/** Resume/checkpoint hooks for a multi-leaf store (see {@link storeAsFbl}). */
+export interface FblStoreRepair {
+  /**
+   * Leaf PieceCIDs committed by an earlier interrupted attempt, in order.
+   * Leaves at these indices are hash-verified from source but not
+   * re-uploaded — the piece already exists; only the missing tail uploads.
+   */
+  knownLeafPieces?: readonly string[] | undefined
+  /** Awaited after each newly stored leaf (progress checkpointing: persist `pieceCid` at `index`). */
+  onLeafStored?: ((index: number, total: number, leafPieceCid: string) => void | Promise<void>) | undefined
+}
+
 /** Slice, upload leaves, then the manifest. Returns the FBL root + manifest piece + ordered leaf pieces. */
 export async function storeAsFbl(
   source: LeafSource,
   deps: FblStoreDeps,
+  repair?: FblStoreRepair,
 ): Promise<{ cid: string; pieceCid: string; leafPieces: string[] }> {
   if (source.count > MAX_LEAVES) throw new Error(`dsh-storage-synapse: file needs ${source.count} FBL leaves (max ${MAX_LEAVES})`)
   const leaves: Array<[number, Uint8Array]> = []
@@ -230,6 +243,16 @@ export async function storeAsFbl(
   for (let i = 0; i < source.count; i += 1) {
     const bytes = await source.read(i)
     const expected = cidBytesToStr(rawLeafCid(bytes))
+    const known = repair?.knownLeafPieces?.[i]
+    if (typeof known === 'string' && known.startsWith('bafkzcib')) {
+      // Checkpointed by an earlier attempt for this exact content: the leaf
+      // bytes were just re-hashed against `expected`, so the recorded piece
+      // addresses them. Skip the upload — commit-early, resume the tail.
+      leaves.push([bytes.length, rawLeafCid(bytes)])
+      leafPieces.push(known)
+      console.log(`[synapse] FBL leaf ${i + 1}/${source.count} resumed ${expected} -> ${known}`)
+      continue
+    }
     const stored = await deps.storeLeaf(bytes)
     if (stored.cid !== expected) {
       throw new Error(`dsh-storage-synapse: FBL leaf ${i} stored under ${stored.cid}, expected ${expected} — refusing piece`)
@@ -238,6 +261,7 @@ export async function storeAsFbl(
     leaves.push([bytes.length, rawLeafCid(bytes)])
     leafPieces.push(stored.pieceCid)
     console.log(`[synapse] FBL leaf ${i + 1}/${source.count} stored ${expected} -> ${stored.pieceCid}`)
+    await repair?.onLeafStored?.(i, source.count, stored.pieceCid)
   }
   const { rootCid, blocks } = encodeRoot(leaves)
   const { car, rootCid: rootStr } = buildManifestCar(rootCid, blocks, leafPieces)

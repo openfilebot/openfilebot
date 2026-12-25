@@ -8,10 +8,14 @@
 
 import type { SynapseRuntime } from './index.ts'
 
-/** Audit payload of one completed pin operation. */
+/** Audit payload of one completed pin operation. Emitted only on verified liveness (redundancy > 0). */
 export interface SynapsePinnedEvent {
   /** The content identifier that was pinned or renewed. */
   readonly cid: string
+  /** CommP piece CID carrying the root, when the ledger maps it. */
+  readonly pieceCid?: string | undefined
+  /** Verified replica count at emission (> 0 by construction). */
+  readonly redundancy?: number | undefined
 }
 
 /**

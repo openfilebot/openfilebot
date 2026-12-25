@@ -1,10 +1,16 @@
 /**
  * Synapse pinning & Filecoin Pay rail for dsh: `ctx.synapse` (store / retrieve /
  * pin / pin-status / paymentStatus / fund over Filecoin Onchain Cloud) plus
- * four model-facing tools — `synapse_pin`, `synapse_pin_status`,
- * `synapse_payment_status`, and `synapse_fund` — so any agent can inspect
- * wallet vs. Filecoin Pay balances, fund Warm Storage idempotently, and pin
- * files seamlessly.
+ * five model-facing tools — `synapse_pin`, `synapse_pin_status`,
+ * `synapse_list_pins`, `synapse_payment_status`, and `synapse_fund` — so any
+ * agent can inspect wallet vs. Filecoin Pay balances, fund Warm Storage
+ * idempotently, and pin files seamlessly.
+ *
+ * Pins are tracked durably (see ./pending.ts): a pin that stores fine but is
+ * not yet findable live parks in `pending_verification` instead of returning
+ * a hollow success, a host watcher probes it and wakes the owning session on
+ * completion (no model polling), and `synapse_list_pins` rediscovers pending
+ * pins when a handle was lost (e.g. to context compaction).
  *
  * Custody & seam discipline:
  * - Every request is authenticated by a viem Account whose signing callbacks
@@ -24,7 +30,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash } from 'node:crypto'
 import { stat } from 'node:fs/promises'
-import { basename } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { defineTool } from '@deepseek-ai/dsh-tools'
@@ -42,12 +48,32 @@ import type {
   Cid,
   FundRequest,
   FundResult,
-  PaymentEstimate,
   PaymentStatusSnapshot,
   PinStatus,
   StoreInput,
 } from './synapse.ts'
 import type { SynapseFundedEvent, SynapsePinnedEvent } from './types.ts'
+import { SynapseError, toSynapseError } from './errors.ts'
+import type { SynapseErrorCode } from './errors.ts'
+import {
+  cidContentKey,
+  isTerminalPinState,
+  newPinId,
+  PinStore,
+  shaContentKey,
+} from './pending.ts'
+import type { PinState, PendingPin, PendingPinWatcher, StoredPin } from './pending.ts'
+
+export { classifySynapseError, SynapseError } from './errors.ts'
+export type { SynapseErrorClass, SynapseErrorCode } from './errors.ts'
+export {
+  cidContentKey,
+  isTerminalPinState,
+  newPinId,
+  PinStore,
+  shaContentKey,
+} from './pending.ts'
+export type { PinState, PendingPin, PendingPinWatcherOptions, StoredPin, WakeAgent as PinWakeAgent } from './pending.ts'
 
 export type {
   Cid,
@@ -66,7 +92,42 @@ export type { SynapseFundedEvent, SynapsePinnedEvent } from './types.ts'
  * eventual-consistency false negatives (production: three checks, 500ms
  * apart).
  */
-export const internals = { checkRetries: 3, checkRetryMs: 500 }
+export const internals = {
+  checkRetries: 3,
+  checkRetryMs: 500,
+  /** First delay between liveness probes on the pin store path (doubles up to the cap). */
+  probeRetryMs: 1_000,
+  /** Cap on the probe backoff interval. */
+  probeMaxIntervalMs: 30_000,
+  /** How long a pin flight keeps probing inline before parking in `pending_verification` (the watcher sweep continues). */
+  probeWindowMs: 10 * 60_000,
+}
+
+/**
+ * Pin status plus durable tracking fields (handle id, lifecycle state).
+ * Plain optionals (no `| undefined`) so tool outputs match the
+ * schema-inferred shape under `exactOptionalPropertyTypes`.
+ */
+export interface TrackedPinStatus {
+  readonly cid: string
+  readonly provider: string
+  readonly expiresAt: number
+  readonly redundancy: number
+  readonly pieceCid?: string
+  readonly id: string
+  readonly state: PinState
+  readonly pending: boolean
+  readonly error?: string
+  readonly code?: SynapseErrorCode
+}
+
+const sleep = (ms: number): Promise<void> => new Promise(done => setTimeout(done, ms))
+
+/** Caller session id from a tool execution (`String(agent.id)`; `undefined` for agentless calls). */
+export function sessionIdOf(exec: { agent?: { id?: unknown } } | undefined): string | undefined {
+  const id = exec?.agent?.id
+  return id === undefined || id === null ? undefined : String(id)
+}
 
 /** Cordis plugin name. */
 export const name = 'storage-synapse'
@@ -111,6 +172,19 @@ export interface Config {
   maxAutoFundUsdfc?: string
   /** Target net storage runway in days when auto-funding uploads (default `30`). */
   autoFundRunwayDays?: number
+  /**
+   * Optional JSON path persisting pending-pin records (durable handles,
+   * restart recovery, FBL leaf checkpoints). Defaults to
+   * `synapse-pins.pending.json` beside `pieceLedgerPath` when that is set;
+   * memory-only otherwise.
+   */
+  pinStorePath?: string
+  /** Completion-watcher scan interval in ms; the watcher wakes owning sessions on terminal pins. `0` disables push (pull still works). Default `10000`. */
+  watcherPollMs?: number
+  /** Default inline wait budget for `synapse_pin` in ms (default `30000`). */
+  defaultWaitMs?: number
+  /** Hard upper bound on `synapse_pin` inline wait in ms (default `300000`). */
+  maxWaitMs?: number
 }
 
 /** Config schema — no credential fields, only wallet name + public RPC URL + funding policy. */
@@ -126,6 +200,10 @@ export const Config: z<Config> = z.object({
   autoFund: z.boolean().default(true),
   maxAutoFundUsdfc: z.string().default(DEFAULT_MAX_AUTO_FUND_USDFC),
   autoFundRunwayDays: z.number().step(1).min(0).default(DEFAULT_AUTO_FUND_RUNWAY_DAYS),
+  pinStorePath: z.string(),
+  watcherPollMs: z.number().step(1).min(0).default(10_000),
+  defaultWaitMs: z.number().step(1).min(0).default(30_000),
+  maxWaitMs: z.number().step(1).min(0).default(300_000),
 })
 
 /**
@@ -137,6 +215,14 @@ export class SynapseRuntime {
   private filecoin: import('./synapse.ts').FilecoinBackend | null = null
   /** Uploaded bytes by sha256: CIDs are content-deterministic, so a repeat stores once. */
   private readonly uploads = new Map<string, Cid>()
+  /** Durable pending-pin registry (handles, FBL checkpoints, restart recovery). */
+  readonly pinStore: PinStore
+  /** In-flight pin operations by record id (single-flight per record). */
+  private readonly pinFlights = new Map<string, Promise<StoredPin>>()
+  /** Default inline wait budget for tool pin calls (ms). */
+  readonly defaultWaitMs: number
+  /** Hard upper bound on inline wait for tool pin calls (ms). */
+  readonly maxWaitMs: number
   /** Disposers for lazily registered exactly-once hooks (empty while unguarded). */
   private hookDisposers: Array<() => void> = []
   /** Re-entrancy marker so nested wallet-locked calls never deadlock the same wallet lane. */
@@ -166,6 +252,9 @@ export class SynapseRuntime {
       autoFund?: boolean
       maxAutoFundUsdfc?: string
       autoFundRunwayDays?: number
+      pinStorePath?: string
+      defaultWaitMs?: number
+      maxWaitMs?: number
     },
   ) {
     if (!opts.rpcUrl) {
@@ -181,6 +270,9 @@ export class SynapseRuntime {
     this._autoFund = opts.autoFund ?? true
     this._maxAutoFundUsdfc = opts.maxAutoFundUsdfc ?? DEFAULT_MAX_AUTO_FUND_USDFC
     this._autoFundRunwayDays = opts.autoFundRunwayDays ?? DEFAULT_AUTO_FUND_RUNWAY_DAYS
+    this.pinStore = new PinStore(opts.pinStorePath)
+    this.defaultWaitMs = Math.max(0, Math.floor(opts.defaultWaitMs ?? 30_000))
+    this.maxWaitMs = Math.max(this.defaultWaitMs, Math.floor(opts.maxWaitMs ?? 300_000))
   }
 
   /** Run one task in the named wallet's exclusive lane without deadlocking on re-entry. */
@@ -352,7 +444,14 @@ export class SynapseRuntime {
       } catch {
         return { kind: 'unknown' }
       }
-      const cid = this.uploads.get(sha)
+      let cid = this.uploads.get(sha)
+      if (cid === undefined) {
+        // Durable fallback: a pin recorded before a restart still resolves
+        // by content hash instead of forcing a blind re-upload.
+        const record = await this.pinStore.findByContentKey(shaContentKey(sha)).catch(() => undefined)
+        cid = record?.cid
+        if (cid !== undefined) this.uploads.set(sha, cid)
+      }
       if (cid === undefined) return { kind: 'unknown' }
       return await this.checkPinned(cid)
     }
@@ -385,7 +484,9 @@ export class SynapseRuntime {
         ? args.targetRunwayDays
         : undefined
       const snap = await this.paymentStatus(
-        fileSizeBytes !== undefined ? { fileSizeBytes, targetRunwayDays } : undefined,
+        fileSizeBytes !== undefined
+          ? { fileSizeBytes, ...(targetRunwayDays !== undefined ? { targetRunwayDays } : {}) }
+          : undefined,
       )
       if (snap.needsAllowanceUpdate) return { kind: 'proceed' }
 
@@ -515,9 +616,42 @@ export class SynapseRuntime {
     }
     const known = this.uploads.get(sha)
     if (known !== undefined) return { cid: known }
+    // Durable record (tool pin, possibly from before a restart): a committed
+    // CID replays without re-uploading; checkpointed FBL leaves resume the tail.
+    const record = await this.pinStore.findByContentKey(shaContentKey(sha)).catch(() => undefined)
+    if (record?.cid !== undefined) {
+      this.uploads.set(sha, record.cid)
+      return { cid: record.cid, pieceCid: record.pieceCid }
+    }
     const be = await this.ensureBackend()
-    const stored = await be.store(input, { signal: _signal, onProgress, digest, size, gate })
+    const stored = await be.store(input, {
+      signal: _signal,
+      onProgress,
+      digest,
+      size,
+      gate,
+      ...(record?.leafPieces?.length ? { knownLeafPieces: record.leafPieces } : {}),
+      ...(record ? {
+        onLeafStored: async (index: number, total: number, leafPieceCid: string) => {
+          const leafPieces = [...(record.leafPieces ?? [])]
+          leafPieces[index] = leafPieceCid
+          record.leafPieces = leafPieces
+          record.leavesTotal = total
+          record.updatedAt = new Date().toISOString()
+          await this.pinStore.put(record).catch(() => {})
+        },
+      } : {}),
+    })
     this.uploads.set(sha, stored.cid)
+    if (record) {
+      // Tool-tracked store committed: park for liveness probing (the flight
+      // or watcher sweep flips it to `pinned` only on verified redundancy).
+      record.cid = stored.cid
+      record.pieceCid = stored.pieceCid
+      if (record.state === 'storing') record.state = 'pending_verification'
+      record.updatedAt = new Date().toISOString()
+      await this.pinStore.put(record).catch(() => {})
+    }
     return stored
   }
 
@@ -527,12 +661,23 @@ export class SynapseRuntime {
     return be.retrieve(cid, _signal)
   }
 
-  /** Pin one CID (honest liveness read). Emits `synapse/pinned` at the commit point. */
+  /**
+   * Pin one CID (honest liveness read). Emits `synapse/pinned` only when the
+   * pin is verified live (redundancy > 0) — a committed-but-not-yet-findable
+   * piece is not a completed pin, and downstream listeners must not be told
+   * otherwise.
+   */
   async pin(cid: Cid, _signal?: AbortSignal): Promise<PinStatus> {
     this.hook()
     const be = await this.ensureBackend()
     const st = await be.pin(cid)
-    this.ctx.emit('synapse/pinned', { cid } satisfies SynapsePinnedEvent)
+    if (st.redundancy > 0) {
+      this.ctx.emit('synapse/pinned', {
+        cid,
+        pieceCid: st.pieceCid,
+        redundancy: st.redundancy,
+      } satisfies SynapsePinnedEvent)
+    }
     return st
   }
 
@@ -540,6 +685,275 @@ export class SynapseRuntime {
   async checkPin(cid: Cid, _signal?: AbortSignal): Promise<PinStatus> {
     const be = await this.ensureBackend()
     return be.checkPin(cid)
+  }
+
+  /** Fetch one tracked pin record by handle id. */
+  async getPinRecord(id: string): Promise<StoredPin | undefined> {
+    return await this.pinStore.get(id)
+  }
+
+  /** Fetch the newest tracked pin record for a root CID. */
+  async findPinByCid(cid: Cid): Promise<StoredPin | undefined> {
+    return await this.pinStore.findByCid(cid)
+  }
+
+  /**
+   * Begin (or resume) a tracked pin: the live record for this content key
+   * when one exists (non-terminal, or already pinned — exactly-once),
+   * otherwise a fresh record. Failed records never resume; a resubmit
+   * after one starts fresh under a new id.
+   */
+  async beginPinRecord(input: {
+    contentKey: string
+    title: string
+    sessionId?: string | undefined
+    path?: string | undefined
+    sha256?: string | undefined
+    cid?: string | undefined
+  }): Promise<StoredPin> {
+    const existing = await this.pinStore.findByContentKey(input.contentKey)
+    if (existing) {
+      if (!existing.path && input.path) existing.path = input.path
+      if (!existing.cid && input.cid) existing.cid = input.cid
+      existing.updatedAt = new Date().toISOString()
+      await this.pinStore.put(existing)
+      return existing
+    }
+    const now = new Date().toISOString()
+    const record: StoredPin = {
+      id: newPinId(),
+      contentKey: input.contentKey,
+      state: input.cid !== undefined ? 'pending_verification' : 'storing',
+      title: input.title,
+      createdAt: now,
+      updatedAt: now,
+      ...(input.sessionId !== undefined ? { ownerSessionId: input.sessionId } : {}),
+      ...(input.path !== undefined ? { path: input.path } : {}),
+      ...(input.sha256 !== undefined ? { sha256: input.sha256 } : {}),
+      ...(input.cid !== undefined ? { cid: input.cid } : {}),
+    }
+    await this.pinStore.put(record)
+    return record
+  }
+
+  /** Model-facing status snapshot of one tracked record. */
+  pinStatusFromRecord(record: StoredPin): TrackedPinStatus {
+    const pinned = record.state === 'pinned'
+    return {
+      cid: record.cid ?? '',
+      provider: 'filecoin',
+      expiresAt: pinned ? 0 : -1,
+      redundancy: record.redundancy ?? (pinned ? 1 : 0),
+      ...(record.pieceCid !== undefined ? { pieceCid: record.pieceCid } : {}),
+      id: record.id,
+      state: record.state,
+      pending: !isTerminalPinState(record.state),
+      ...(record.error !== undefined ? { error: record.error } : {}),
+      ...(record.code !== undefined ? { code: record.code } : {}),
+    }
+  }
+
+  /** Flip a record to `pinned` on verified redundancy; emit `synapse/pinned` exactly once. */
+  private async finalizePinned(record: StoredPin, st: PinStatus, alreadyEmitted: boolean): Promise<StoredPin> {
+    record.state = 'pinned'
+    record.cid = st.cid
+    record.pieceCid = st.pieceCid ?? record.pieceCid
+    record.redundancy = st.redundancy
+    record.error = undefined
+    record.code = undefined
+    record.permanent = undefined
+    record.updatedAt = new Date().toISOString()
+    const emit = !alreadyEmitted && !record.emittedPinned
+    if (emit) record.emittedPinned = true
+    await this.pinStore.put(record)
+    if (emit) {
+      this.ctx.emit('synapse/pinned', {
+        cid: st.cid,
+        pieceCid: record.pieceCid,
+        redundancy: st.redundancy,
+      } satisfies SynapsePinnedEvent)
+    }
+    return record
+  }
+
+  /**
+   * Start (or join) the background operation for one record: store when no
+   * CID is known, then probe liveness with bounded backoff until verified,
+   * parking in `pending_verification` when the probe window closes (the
+   * watcher sweep keeps probing). Never rejects — failures land on the
+   * record (`failed`, or `pending_verification` for ambiguous transport
+   * outcomes that must be probed, never blindly resubmitted).
+   */
+  startPinFlight(record: StoredPin, args: {
+    path?: string | undefined
+    cid?: string | undefined
+    gate?: string | undefined
+    signal?: AbortSignal | undefined
+    onProgress?: ((event: unknown) => void) | undefined
+  }): Promise<StoredPin> {
+    const existing = this.pinFlights.get(record.id)
+    if (existing) return existing
+    const flight = this.runPinFlight(record.id, args).finally(() => {
+      this.pinFlights.delete(record.id)
+    })
+    this.pinFlights.set(record.id, flight)
+    return flight
+  }
+
+  private async runPinFlight(recordId: string, args: {
+    path?: string | undefined
+    cid?: string | undefined
+    gate?: string | undefined
+    signal?: AbortSignal | undefined
+    onProgress?: ((event: unknown) => void) | undefined
+  }): Promise<StoredPin> {
+    let record = await this.pinStore.get(recordId)
+    if (!record) {
+      return {
+        id: recordId, contentKey: '', state: 'failed', title: '',
+        createdAt: '', updatedAt: '', error: 'pin record missing',
+      }
+    }
+    try {
+      let cid = record.cid ?? args.cid
+      if (!cid && args.path) {
+        const stored = await this.store({ path: args.path }, args.signal, args.onProgress, args.gate)
+        cid = stored.cid
+        record = (await this.pinStore.get(recordId)) ?? record
+        record.cid = cid
+        record.pieceCid = stored.pieceCid ?? record.pieceCid
+        if (record.state === 'storing') record.state = 'pending_verification'
+        record.updatedAt = new Date().toISOString()
+        await this.pinStore.put(record)
+      } else if (cid && !record.cid) {
+        record.cid = cid
+        record.state = 'pending_verification'
+        record.updatedAt = new Date().toISOString()
+        await this.pinStore.put(record)
+      }
+      if (!cid) {
+        record.state = 'failed'
+        record.code = 'SYNAPSE_INVALID_REQUEST'
+        record.permanent = true
+        record.error = 'no path or cid to pin'
+        record.updatedAt = new Date().toISOString()
+        await this.pinStore.put(record)
+        return record
+      }
+      // Probe with bounded backoff: a freshly committed piece may take a
+      // while to become findable (PDP finalization). Park — never report
+      // success — when the window closes unverified.
+      const deadline = Date.now() + Math.max(0, internals.probeWindowMs)
+      let interval = Math.max(0, internals.probeRetryMs)
+      for (;;) {
+        const st = await this.pin(cid, args.signal)
+        if (st.redundancy > 0) {
+          record = (await this.pinStore.get(recordId)) ?? record
+          return await this.finalizePinned(record, st, true)
+        }
+        if (Date.now() >= deadline) {
+          record = (await this.pinStore.get(recordId)) ?? record
+          record.state = 'pending_verification'
+          record.error = 'stored but not yet confirmed live on any provider — probing continues in the background'
+          record.updatedAt = new Date().toISOString()
+          await this.pinStore.put(record)
+          return record
+        }
+        if (interval > 0) await sleep(interval)
+        interval = interval === 0 ? 0 : Math.min(interval * 2, Math.max(1, internals.probeMaxIntervalMs))
+      }
+    } catch (error: unknown) {
+      const err = error instanceof SynapseError ? error : toSynapseError(error)
+      record = (await this.pinStore.get(recordId)) ?? record
+      if (err.code === 'SYNAPSE_TRANSPORT_UNKNOWN') {
+        // Outcome unknown: the store may have committed. Park for probing —
+        // a resubmit elsewhere without probing could double-spend.
+        record.state = 'pending_verification'
+        record.error = `ambiguous store outcome: ${err.message} — probe by status before resubmitting`
+      } else {
+        record.state = 'failed'
+        record.error = err.message
+      }
+      record.code = err.code
+      record.permanent = err.permanent
+      record.updatedAt = new Date().toISOString()
+      await this.pinStore.put(record).catch(() => {})
+      return record
+    }
+  }
+
+  /**
+   * Refresh one record against live state: probe a committed CID once and
+   * finalize when verified; re-drive an ambiguous store idempotently when
+   * only the source path is known. Terminal records replay as stored.
+   * Throws `SYNAPSE_NOT_FOUND` (permanent) for unknown ids.
+   */
+  async refreshPinRecord(id: string): Promise<StoredPin> {
+    let record = await this.pinStore.get(id)
+    if (!record) {
+      throw new SynapseError(`dsh-storage-synapse: unknown pin id ${id} — call synapse_list_pins to rediscover pending pins`, {
+        code: 'SYNAPSE_NOT_FOUND', permanent: true,
+      })
+    }
+    if (isTerminalPinState(record.state)) return record
+    if (this.pinFlights.has(id)) return record
+    if (!record.cid) {
+      if (record.path) {
+        void this.startPinFlight(record, { path: record.path })
+        return (await this.pinStore.get(id)) ?? record
+      }
+      return record
+    }
+    const st = await this.checkPin(record.cid)
+    if (st.redundancy > 0) {
+      record = (await this.pinStore.get(id)) ?? record
+      if (!isTerminalPinState(record.state)) return await this.finalizePinned(record, st, false)
+      return record
+    }
+    return (await this.pinStore.get(id)) ?? record
+  }
+
+  /**
+   * This session's pending pins, each refreshed live first (a pin that
+   * verified while its id was forgotten finalizes here and drops off the
+   * pending list). Terminal records are never listed.
+   */
+  async listPendingPins(sessionId?: string): Promise<PendingPin[]> {
+    for (const record of await this.pinStore.pending(sessionId)) {
+      await this.refreshPinRecord(record.id).catch(() => {})
+    }
+    const pending = await this.pinStore.pending(sessionId)
+    const now = Date.now()
+    return pending.map(record => {
+      const created = Date.parse(record.createdAt)
+      return {
+        id: record.id,
+        title: record.title,
+        state: record.state as PendingPin['state'],
+        cid: record.cid,
+        pieceCid: record.pieceCid,
+        createdAt: record.createdAt,
+        updatedAt: record.updatedAt,
+        ageMs: Number.isFinite(created) ? Math.max(0, now - created) : 0,
+        error: record.error,
+        code: record.code,
+      }
+    })
+  }
+
+  /** Watcher seam: every pending record across sessions. */
+  async listAllPendingPins(): Promise<StoredPin[]> {
+    return await this.pinStore.pending(undefined)
+  }
+
+  /** Watcher seam: probe-and-finalize one record. */
+  async refreshPinById(id: string): Promise<StoredPin> {
+    return await this.refreshPinRecord(id)
+  }
+
+  /** Watcher seam: recently-terminal records for one session. */
+  async recentTerminalPins(sessionId: string, windowMs: number, now: number): Promise<StoredPin[]> {
+    return await this.pinStore.recentTerminal(sessionId, windowMs, now)
   }
 }
 
@@ -553,6 +967,36 @@ const PIN_STATUS_SCHEMA = {
     expiresAt: { type: 'number', required: true, description: '0 = permanent, -1 = not pinned.' },
     redundancy: { type: 'number', required: true, description: 'Replica count; 0 = not pinned.' },
     pieceCid: { type: 'string', description: 'CommP piece CID carrying the root (present when the ledger maps it).' },
+    id: { type: 'string', description: 'Durable pin handle id (pin_…) for tracked pins.' },
+    state: { type: 'string', description: 'Lifecycle state for tracked pins: storing | pending_verification | pinned | failed.' },
+    pending: { type: 'boolean', description: 'True while the pin is not terminal (still storing or awaiting live verification).' },
+    error: { type: 'string', description: 'Failure/ambiguity detail when state is failed or pending_verification.' },
+    code: { type: 'string', description: 'Classified error code (SYNAPSE_…) when present.' },
+  },
+} as const
+
+const PENDING_PIN_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    id: { type: 'string', required: true },
+    title: { type: 'string', required: true },
+    state: { type: 'string', required: true },
+    cid: { type: 'string' },
+    pieceCid: { type: 'string' },
+    createdAt: { type: 'string', required: true },
+    updatedAt: { type: 'string', required: true },
+    ageMs: { type: 'number', required: true },
+    error: { type: 'string' },
+    code: { type: 'string' },
+  },
+} as const
+
+const LIST_PINS_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    pending: { type: 'array', items: PENDING_PIN_SCHEMA },
   },
 } as const
 
@@ -622,10 +1066,41 @@ const FUND_RESULT_SCHEMA = {
 } as const
 
 /** Render one pin status as the model-facing text block. */
-function renderStatus(value: PinStatus): { type: 'text'; text: string }[] {
+function renderStatus(value: PinStatus | TrackedPinStatus): { type: 'text'; text: string }[] {
+  const tracked = value as TrackedPinStatus
+  if (tracked.state !== undefined) {
+    if (tracked.state === 'pinned') {
+      const piece = value.pieceCid !== undefined && value.pieceCid !== '' ? `, piece ${value.pieceCid}` : ''
+      return [{ type: 'text', text: `${value.cid}: pinned (provider ${value.provider}${piece})` }]
+    }
+    if (tracked.state === 'failed') {
+      return [{ type: 'text', text: `${value.cid || tracked.id}: failed (${tracked.error ?? 'unknown error'}) — poll synapse_pin_status with id "${tracked.id}" or re-submit.` }]
+    }
+    const where = value.cid !== '' ? value.cid : tracked.id
+    return [{ type: 'text', text: `${where}: ${tracked.state} — stored but not yet confirmed live (id ${tracked.id}). Do not poll in a loop and do not resubmit blindly: the host wakes this session when the pin verifies. Poll synapse_pin_status with this id for an on-demand check, or call synapse_list_pins to rediscover pending pins if you lost the id.` }]
+  }
   const health = value.redundancy > 0 ? 'pinned' : 'not pinned'
   const piece = value.pieceCid !== undefined && value.pieceCid !== '' ? `, piece ${value.pieceCid}` : ''
   return [{ type: 'text', text: `${value.cid}: ${health} (provider ${value.provider}${piece})` }]
+}
+
+/** Render the pending-pin list as model-facing text. */
+function renderPendingPins(value: {
+  pending?: Array<{
+    id: string; title: string; state: string; cid?: string; error?: string
+  }>
+}): { type: 'text'; text: string }[] {
+  const pending = value.pending ?? []
+  if (pending.length === 0) {
+    return [{ type: 'text', text: 'No pending pins for this session. Call synapse_list_pins again after a synapse_pin if you lost its id.' }]
+  }
+  const lines = pending.map(pin => {
+    const cid = pin.cid !== undefined ? `, cid ${pin.cid}` : ''
+    const why = pin.error !== undefined ? ` — ${pin.error}` : ''
+    return `- ${pin.title} (id ${pin.id}, ${pin.state}${cid})${why}`
+  })
+  lines.push('Poll synapse_pin_status with an id for details. The host wakes this session when a pin verifies — do not poll in a loop.')
+  return [{ type: 'text', text: lines.join('\n') }]
 }
 
 /** Render Filecoin Pay + wallet status clearly so any agent distinguishes wallet vs. contract balances. */
@@ -673,6 +1148,7 @@ function renderFundResult(value: FundResult): { type: 'text'; text: string }[] {
  * @param config - Validated configuration.
  */
 export function apply(ctx: Context, config: Config): void {
+  const pieceLedgerPath = (config as any).pieceLedgerPath as string | undefined
   const synapse = new SynapseRuntime(ctx, config.wallet, {
     rpcUrl: config.rpcUrl,
     networkMode: config.networkMode,
@@ -680,34 +1156,52 @@ export function apply(ctx: Context, config: Config): void {
     copies: (config as any).copies,
     excludeProviderIds: (config as any).excludeProviderIds?.length ? (config as any).excludeProviderIds : undefined,
     providerIds: (config as any).providerIds?.length ? (config as any).providerIds : undefined,
-    pieceLedgerPath: (config as any).pieceLedgerPath,
+    ...(pieceLedgerPath !== undefined ? { pieceLedgerPath } : {}),
     autoFund: (config as any).autoFund,
     maxAutoFundUsdfc: (config as any).maxAutoFundUsdfc,
     autoFundRunwayDays: (config as any).autoFundRunwayDays,
+    pinStorePath: (config as any).pinStorePath
+      ?? (pieceLedgerPath ? join(dirname(pieceLedgerPath), 'synapse-pins.pending.json') : undefined),
+    defaultWaitMs: (config as any).defaultWaitMs,
+    maxWaitMs: (config as any).maxWaitMs,
   })
   ctx.provide('synapse', synapse)
 
-  // The read-back hooks register lazily from the runtime's write paths
-  // (mount-order-proof); this effect only retires them on disposal.
-  ctx.effect(() => () => synapse.unhook())
+  // Completion watcher (push): wakes owning sessions when a parked pin
+  // verifies. The read-back hooks register lazily from the runtime's write
+  // paths (mount-order-proof); this effect only retires them — and the
+  // watcher — on disposal.
+  const watcher = startPinWatcher(ctx, synapse, { watcherPollMs: (config as any).watcherPollMs ?? 10_000 })
+  ctx.effect(() => () => {
+    watcher?.stop()
+    synapse.unhook()
+  })
 
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'synapse_pin',
     description: 'Persist content on Filecoin Onchain Cloud (Warm Storage) and pin it. '
       + 'Give a local file path to upload and pin it (returns root CID and CommP pieceCid), or an existing CID to verify/renew it. File size does not matter. '
       + 'Storage is paid in USDFC deposited in Filecoin Pay (not native FIL gas). When autoFund is enabled (default), '
-      + 'missing Warm Storage approval and deposit shortfalls are automatically funded from wallet USDFC before uploading.',
+      + 'missing Warm Storage approval and deposit shortfalls are automatically funded from wallet USDFC before uploading. '
+      + 'The pin is tracked durably under an id (pin_…): waitMs bounds the inline wait for live verification (default 30s); '
+      + 'past the budget the call returns state pending_verification — do not poll in a loop or resubmit blindly, the host wakes '
+      + 'this session when the pin verifies. If you lose the id, call synapse_list_pins to rediscover pending pins.',
     parameters: {
       path: { type: 'string', description: 'Local file to upload and pin. Exactly one of path or cid.' },
       gate: { type: 'string', description: 'Optional gate token contract (0x…) gating this content; stamped as Filecoin data-set metadata (source=haven, gate=<address>) on new sets so storage joins to the Arkiv gate.' },
       cid: { type: 'string', description: 'Existing content identifier to pin or renew. Exactly one of path or cid.' },
+      waitMs: { type: 'integer', description: 'Inline wait budget in ms for live verification (default 30000, max 300000; 0 returns right after submit). Past the budget the pin continues in the background and the host wakes this session on completion.' },
     },
     output: { schema: PIN_STATUS_SCHEMA, render: (_args, value) => renderStatus(value) },
-    async execute(args: { path?: string; cid?: string; gate?: string }, exec): Promise<PinStatus> {
-      console.log(`[synapse_pin] called path=${args.path ?? ''} cid=${args.cid ?? ''}`)
+    async execute(args: { path?: string; cid?: string; gate?: string; waitMs?: number }, exec): Promise<TrackedPinStatus> {
+      console.log(`[synapse_pin] called path=${args.path ?? ''} cid=${args.cid ?? ''} waitMs=${args.waitMs ?? ''}`)
       if ((args.path === undefined) === (args.cid === undefined)) {
-        throw new Error('provide exactly one of path or cid')
+        throw new SynapseError('provide exactly one of path or cid', { code: 'SYNAPSE_INVALID_REQUEST', permanent: true })
       }
+      if (args.waitMs !== undefined && (!Number.isInteger(args.waitMs) || args.waitMs < 0)) {
+        throw new SynapseError('waitMs must be a non-negative integer', { code: 'SYNAPSE_INVALID_REQUEST', permanent: true })
+      }
+      const waitMs = Math.min(args.waitMs ?? synapse.defaultWaitMs, synapse.maxWaitMs)
       const signal: AbortSignal | undefined = (exec as any)?.signal
       const onProgress = (event: unknown) => {
         try { console.log(`[synapse_pin] progress ${JSON.stringify(event)?.slice(0, 300)}`) } catch {}
@@ -715,13 +1209,50 @@ export function apply(ctx: Context, config: Config): void {
         try { (synapse as any).ctx?.emit?.('synapse/progress', event as any) } catch {}
       }
       try {
-        const cid = args.path !== undefined
-          ? (await synapse.store({ path: args.path }, signal, onProgress, args.gate)).cid
-          : args.cid as Cid
-        console.log(`[synapse_pin] store done cid=${cid}, pinning...`)
-        const st = await synapse.pin(cid, signal)
-        console.log(`[synapse_pin] done ${JSON.stringify(st)}`)
-        return st
+        const sessionId = sessionIdOf(exec)
+        let record: StoredPin
+        if (args.path !== undefined) {
+          let hashed: Awaited<ReturnType<typeof hashFileSha256>>
+          try {
+            hashed = await hashFileSha256(args.path)
+          } catch (e: unknown) {
+            throw toSynapseError(e)
+          }
+          record = await synapse.beginPinRecord({
+            contentKey: shaContentKey(hashed.hex),
+            title: basename(args.path),
+            sessionId,
+            path: args.path,
+            sha256: hashed.hex,
+          })
+        } else {
+          record = await synapse.beginPinRecord({
+            contentKey: cidContentKey(args.cid as string),
+            title: args.cid as string,
+            sessionId,
+            cid: args.cid as string,
+          })
+        }
+        if (record.state === 'pinned') return synapse.pinStatusFromRecord(record)
+        const flight = synapse.startPinFlight(record, {
+          path: args.path,
+          cid: args.cid,
+          gate: args.gate,
+          signal,
+          onProgress,
+        })
+        // Bounded inline wait: return the moment the flight settles, or the
+        // current snapshot when the wait budget closes (background continues).
+        await Promise.race([flight.then(() => undefined), sleep(waitMs)])
+        const current = (await synapse.getPinRecord(record.id)) ?? record
+        if (current.state === 'failed') {
+          throw new SynapseError(current.error ?? 'pin failed', {
+            code: current.code ?? 'SYNAPSE_BACKEND_ERROR',
+            permanent: current.permanent ?? false,
+          })
+        }
+        console.log(`[synapse_pin] done id=${current.id} state=${current.state} cid=${current.cid ?? ''}`)
+        return synapse.pinStatusFromRecord(current)
       } catch (e: any) {
         console.log(`[synapse_pin] error ${e?.message ?? e} ${e?.stack?.slice(0, 600) ?? ''}`)
         throw e
@@ -736,13 +1267,74 @@ export function apply(ctx: Context, config: Config): void {
 
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'synapse_pin_status',
-    description: 'Check whether a CID is currently pinned on Filecoin Warm Storage.',
+    description: 'Check whether a CID is currently pinned on Filecoin Warm Storage. '
+      + 'Pass the durable pin id (pin_…) returned by synapse_pin to poll a tracked pin — terminal results replay from the '
+      + 'record store, even after a restart — or a cid for a live one-shot check. Lost the id? Call synapse_list_pins to rediscover.',
     parameters: {
-      cid: { type: 'string', required: true, description: 'Content identifier to check.' },
+      cid: { type: 'string', description: 'Content identifier to check. Exactly one of cid or id.' },
+      id: { type: 'string', description: 'Durable pin handle id (pin_…) from synapse_pin. Exactly one of cid or id.' },
     },
     output: { schema: PIN_STATUS_SCHEMA, render: (_args, value) => renderStatus(value) },
-    execute: (args: { cid: string }, exec): Promise<PinStatus> => synapse.checkPin(args.cid, (exec as any)?.signal),
-    presentCall: args => ({ card: 'generic', title: `Pin status of ${args.cid}`, kind: 'read' }),
+    execute: async (args: { cid?: string; id?: string }, exec): Promise<TrackedPinStatus | {
+      cid: string; provider: string; expiresAt: number; redundancy: number; pieceCid?: string
+    }> => {
+      if ((args.cid === undefined) === (args.id === undefined)) {
+        throw new SynapseError('provide exactly one of cid or id', { code: 'SYNAPSE_INVALID_REQUEST', permanent: true })
+      }
+      const sessionId = sessionIdOf(exec)
+      if (args.id !== undefined) {
+        const record = await synapse.getPinRecord(args.id)
+        if (!record || !PinStore.ownerPermits(record, sessionId)) {
+          throw new SynapseError(`dsh-storage-synapse: unknown pin id ${args.id} — call synapse_list_pins to rediscover pending pins`, {
+            code: 'SYNAPSE_NOT_FOUND', permanent: true,
+          })
+        }
+        return synapse.pinStatusFromRecord(await synapse.refreshPinRecord(record.id))
+      }
+      const record = await synapse.findPinByCid(args.cid as string)
+      if (record && PinStore.ownerPermits(record, sessionId)) {
+        return synapse.pinStatusFromRecord(await synapse.refreshPinRecord(record.id))
+      }
+      const st: PinStatus = await synapse.checkPin(args.cid as string, (exec as any)?.signal)
+      return {
+        cid: st.cid,
+        provider: st.provider,
+        expiresAt: st.expiresAt,
+        redundancy: st.redundancy,
+        ...(st.pieceCid !== undefined ? { pieceCid: st.pieceCid } : {}),
+      }
+    },
+    presentCall: args => ({ card: 'generic', title: `Pin status of ${args.id ?? args.cid ?? ''}`, kind: 'read' }),
+  })))
+
+  ctx.effect(() => ctx.tools.register(defineTool({
+    name: 'synapse_list_pins',
+    description: 'List this session\'s pending Synapse pins (storing or awaiting live verification), refreshed live. '
+      + 'Call this when you lost a pin id — e.g. after context compaction dropped it — to rediscover in-flight pins without '
+      + 'resubmitting. Terminal pins are never listed; poll synapse_pin_status with an id for details. The host wakes this '
+      + 'session when a pin verifies, so polling in a loop is unnecessary.',
+    parameters: {},
+    output: { schema: LIST_PINS_SCHEMA, render: (_args, value) => renderPendingPins(value) },
+    execute: async (_args: Record<string, never>, exec): Promise<{
+      pending: Array<{
+        id: string; title: string; state: string; createdAt: string; updatedAt: string; ageMs: number
+        cid?: string; pieceCid?: string; error?: string; code?: string
+      }>
+    }> => ({
+      pending: (await synapse.listPendingPins(sessionIdOf(exec))).map(pin => ({
+        id: pin.id,
+        title: pin.title,
+        state: pin.state,
+        createdAt: pin.createdAt,
+        updatedAt: pin.updatedAt,
+        ageMs: pin.ageMs,
+        ...(pin.cid !== undefined ? { cid: pin.cid } : {}),
+        ...(pin.pieceCid !== undefined ? { pieceCid: pin.pieceCid } : {}),
+        ...(pin.error !== undefined ? { error: pin.error } : {}),
+        ...(pin.code !== undefined ? { code: pin.code } : {}),
+      })),
+    }),
+    presentCall: () => ({ card: 'generic', title: 'List pending Synapse pins', kind: 'read' }),
   })))
 
   ctx.effect(() => ctx.tools.register(defineTool({
@@ -821,4 +1413,96 @@ export function apply(ctx: Context, config: Config): void {
       kind: 'execute',
     }),
   })))
+}
+
+/**
+ * Completion-watcher wiring (push, host-driven) — the dsh-arr
+ * `dsh-tool-download` pattern: with `ctx.agents` present, wake each owning
+ * session when its pin reaches a terminal state, and re-inject
+ * recently-terminal results when a session is (re)created. Without the
+ * seam or with `watcherPollMs: 0`, pull (status/list tools) carries the
+ * work. No step depends on the model polling.
+ * @param ctx - plugin context (sees `tools`, optionally `agents`/`llm`).
+ * @param runtime - the Synapse runtime owning the pin store.
+ * @returns a stop handle, or `undefined` when dormant.
+ */
+export function startPinWatcher(
+  ctx: Context,
+  runtime: SynapseRuntime,
+  opts: { watcherPollMs: number },
+): { stop(): void } | undefined {
+  if (opts.watcherPollMs <= 0) {
+    console.log('[synapse] completion watcher disabled (watcherPollMs=0); pull (status/list) carries all pins')
+    return undefined
+  }
+  const get = (name: string): unknown => {
+    try {
+      const reflected = (ctx as unknown as { reflect?: { get?: (n: string) => unknown } }).reflect?.get?.(name)
+      if (reflected !== undefined && reflected !== null) return reflected
+      return (ctx as unknown as { get?: (n: string) => unknown }).get?.(name)
+    } catch {
+      return undefined
+    }
+  }
+  const agents = get('agents') as { get: (id: string) => { followup?: (msg: unknown) => unknown } | undefined } | undefined
+  if (agents === undefined || agents === null || typeof agents.get !== 'function') {
+    console.log('[synapse] completion watcher off (no agents seam); pull (status/list) carries all pins')
+    return undefined
+  }
+  const wake = async (sessionId: string, text: string): Promise<void> => {
+    const agent = agents.get(sessionId) as { followup?: (msg: unknown) => unknown } | undefined
+    if (agent === undefined || typeof agent.followup !== 'function') return
+    // The wake is built through the llm seam's own constructor. Without
+    // it there is nothing valid to send, so log loudly and skip — never
+    // hand the agent a hand-rolled message that skips validation.
+    let message: unknown
+    const llm = get('llm') as { createUserMessage?: (input: { content: unknown; source: unknown }) => unknown } | undefined
+    if (llm !== undefined && typeof llm.createUserMessage === 'function') {
+      message = llm.createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } })
+    } else {
+      try {
+        const mod = (await import('@deepseek-ai/dsh-llm')) as { createUserMessage?: (input: { content: unknown; source: unknown }) => unknown }
+        if (typeof mod.createUserMessage !== 'function') throw new Error('dsh-llm has no createUserMessage')
+        message = mod.createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } })
+      } catch (error) {
+        console.error(`[synapse] cannot wake session ${sessionId} (no llm seam): ${error instanceof Error ? error.message : String(error)}`)
+        return
+      }
+    }
+    await agent.followup(message)
+  }
+  let watcher: PendingPinWatcher | undefined
+  let stopped = false
+  // Import the watcher lazily so test mounts without agents never pay for it.
+  void import('./pending.ts').then(({ PendingPinWatcher: Watcher }) => {
+    if (stopped) return
+    watcher = new Watcher({
+      listAllPending: () => runtime.listAllPendingPins(),
+      refresh: id => runtime.refreshPinById(id),
+      recentTerminalForSession: (sessionId, windowMs, now) => runtime.recentTerminalPins(sessionId, windowMs, now),
+    }, wake, { pollMs: opts.watcherPollMs })
+    watcher.start()
+    // Resume recovery: a (re)created session gets its pins that completed
+    // while it was away — injected by the host, not polled.
+    try {
+      const on = (ctx as unknown as { on?: (name: string, fn: (...args: never[]) => unknown) => void }).on?.bind(ctx)
+      if (typeof on === 'function') {
+        on('agent/created', (payload: unknown) => {
+          const id = (payload as { agent?: { id?: unknown } } | undefined)?.agent?.id
+          if (id === undefined || id === null) return undefined
+          return watcher?.wakeRecentTerminals(String(id))
+        })
+      }
+    } catch (error) {
+      console.warn(`[synapse] no agent/created seam; resume re-injection off: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }).catch((error: unknown) => {
+    console.error(`[synapse] completion watcher failed to start: ${error instanceof Error ? error.message : String(error)}`)
+  })
+  return {
+    stop(): void {
+      stopped = true
+      watcher?.stop()
+    },
+  }
 }

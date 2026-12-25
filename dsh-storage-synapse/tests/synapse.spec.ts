@@ -190,12 +190,15 @@ describe('gated filecoin requests (OWS wallet seam)', () => {
       'autoFund',
       'autoFundRunwayDays',
       'copies',
+      'defaultWaitMs',
       'excludeProviderIds',
       'maxAutoFundUsdfc',
+      'maxWaitMs',
       'networkMode',
       'providerIds',
       'rpcUrl',
       'wallet',
+      'watcherPollMs',
       'withCDN',
     ])
     expect(validated.wallet).toBe('agent')
@@ -204,6 +207,9 @@ describe('gated filecoin requests (OWS wallet seam)', () => {
     expect(validated.autoFund).toBe(true)
     expect(validated.maxAutoFundUsdfc).toBe('10')
     expect(validated.autoFundRunwayDays).toBe(30)
+    expect(validated.watcherPollMs).toBe(10_000)
+    expect(validated.defaultWaitMs).toBe(30_000)
+    expect(validated.maxWaitMs).toBe(300_000)
     expect((validated as any).privateKey).toBeUndefined()
     await ctx.synapse.pin('bafytest')
     // Gate was used — pin went through stub which called resolvePrivateKey (per-operation, like xmtp)
@@ -231,12 +237,15 @@ describe('gated filecoin requests (OWS wallet seam)', () => {
       'autoFund',
       'autoFundRunwayDays',
       'copies',
+      'defaultWaitMs',
       'excludeProviderIds',
       'maxAutoFundUsdfc',
+      'maxWaitMs',
       'networkMode',
       'providerIds',
       'rpcUrl',
       'wallet',
+      'watcherPollMs',
       'withCDN',
     ])
     expect((validated as any).privateKey).toBeUndefined()
