@@ -26,12 +26,14 @@ packages:
 # The Dockerfile builds everything explicitly with `pnpm -r build`, so no
 # implicit installs or install-time lifecycle scripts are wanted here.
 verifyDepsBeforeRun: false
-# filecoin-pin 3.0.0 declares @filoz/synapse-core ^0.12.0 (<0.13.0); force the
-# single latest 0.13.5 / SDK 3.3.2 used directly by dsh-storage-synapse so the
-# Synapse instance filecoin-pin creates is not a second, older copy.
+# Keep filecoin-pin and dsh-storage-synapse on one Synapse implementation.
 overrides:
   '@filoz/synapse-sdk': 3.3.2
   '@filoz/synapse-core': 0.13.5
+  # The local haven-aol package exchanges HttpAgent and VetKey with the stack.
+  # Their private fields require the same SDK identity on both sides.
+  '@icp-sdk/core': 6.1.5
+  'zod@4.6.6': 4.6.7
 ignoreScripts: true
 minimumReleaseAgeExclude:
   - '@deepseek-ai/*'

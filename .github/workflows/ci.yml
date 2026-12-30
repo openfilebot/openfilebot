@@ -8,15 +8,12 @@ on:
 permissions:
   contents: read
 
-# NOTE: only actions/checkout is used — third-party marketplace actions
-# (docker/*, pnpm/*, setup-*) do not resolve under this org's Actions
-# policy. Node + corepack ship on ubuntu-latest runners, so pnpm comes
-# from corepack and the lockfile pins every dependency.
+# Use first-party actions only. Install the same pnpm release as the image.
 jobs:
   verify:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
 
       - name: Checkout sibling sources
         run: |
@@ -30,10 +27,14 @@ jobs:
             && git checkout -q FETCH_HEAD && cd ..
           git init -q dsh-arr && cd dsh-arr \
             && git remote add origin https://github.com/openfilebot/dsh-arr.git \
-            && git fetch -q --depth 1 origin 22056e9e3b4ce42698ee98b649595ae608b37b5b \
+            && git fetch -q --depth 1 origin dece3f432c7993776a56667d7f1630524be59552 \
             && git checkout -q FETCH_HEAD && cd ..
           # dsh-bankr-launch's @bankr/launch-sdk comes from npm (pinned
           # in its package.json) — no sibling clone needed.
+
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 26.15.1
 
       - name: Build sibling sources
         run: |
@@ -41,16 +42,10 @@ jobs:
           npm --prefix ../haven-aol/packages/typescript ci --no-audit --no-fund --ignore-scripts
           npm --prefix ../haven-aol/packages/typescript run build
 
-      # dsh 0.3.0 requires Node ^24.22.3 (package engines); pin the latest LTS.
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 26
-
-      - name: Enable pnpm via corepack
+      - name: Install pnpm
         run: |
           set -euo pipefail
-          corepack enable
-          corepack prepare pnpm@12 --activate
+          npm install -g pnpm@12.31.0
           pnpm --version
 
       - name: Build sibling dsh-arr
@@ -58,10 +53,10 @@ jobs:
           set -euo pipefail
           # Sibling packages (dsh-tool-prowlarr/-gazelle/-download) build here;
           # their lib/ must exist before stack install.
-          cd ../dsh-arr && pnpm install --no-frozen-lockfile --ignore-scripts && pnpm -r run build
+          cd ../dsh-arr && pnpm install --frozen-lockfile --ignore-scripts && pnpm -r run build
 
       - name: Install
-        run: pnpm install --no-frozen-lockfile
+        run: pnpm install --frozen-lockfile
 
       - name: Build
         run: pnpm run build
