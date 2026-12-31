@@ -5,8 +5,10 @@ description: Save tracks, playlists or albums as one MP3 with artwork and ID3 ch
 
 # Chaptering
 
-Quote paths and work in the writable workspace. Join decoded tracks in the selected order
-with ffmpeg and encode once to a new MP3. Write CHAP and CTOC with python3-mutagen.
+Quote paths in the writable workspace. For sequential playback, join decoded tracks in the selected order
+with FFmpeg's `concat` filter. Map the joined audio stream and encode once to a new MP3
+with `libmp3lame`. Multiple inputs alone do not join tracks; `amix` overlays them.
+Use overlaps only when the intended mix calls for them. Write CHAP and CTOC with python3-mutagen.
 
 Read the shell result: a nonzero exit code means failure. Check stderr
 and inspect any existing output before acting. A silent command may have
@@ -29,6 +31,8 @@ if blocked, report the failed step and what remains unfinished.
   matching MIME type). If unavailable, report missing art, not a failed encode.
 - Reopen the finished MP3 with Mutagen. Check the front cover, ordered
   chapter table, titles and boundaries against the selected tracks. Use
-  ffprobe to confirm the audio duration and chapters are readable.
+  ffprobe to check chapters and compare output duration with the sum of
+  input durations adjusted for edits, overlaps and encoder padding.
+  If they disagree, investigate before claiming delivery.
 - For a local save, report the verified file and stop. Use
   `skills/release-gating` only for an explicitly authorized release.
