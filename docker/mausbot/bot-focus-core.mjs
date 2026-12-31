@@ -36,7 +36,7 @@ const OFF = String(process.env.OMB_BOT_FOCUS_OFF || '').trim() === '1';
 // Exact agent-tool names to deny. Wildcards are not accepted by the server.
 // The deepseekAgent (dsh) engine cannot apply native:* tool selection and hard-fails
 // the turn, so only mcp:* denies are used; per-domain native tool scoping is enforced
-// at the DSH profile level (`acp-music`, `acp-movies`, `acp-tv`, `acp-games`, `acp-stepmania`).
+// at the DSH profile level (`acp-music`, `acp-movies`, `acp-tv`, `acp-games`, `acp-stepmania`, `acp-guitar`).
 export const HAVEN_AGENT_TOOL_DENY = [
   'mcp:agents:*', 'mcp:browser_agent:*', 'mcp:agent_browser:*',
 ];

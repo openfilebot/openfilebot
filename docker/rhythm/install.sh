@@ -2,10 +2,7 @@
 set -eu
 cd /opt/stack
 if [ "$1" = mausbot ]; then
-cp /tmp/rhythm/stepper.md /opt/playbooks/stepmania/bot.md
-cp /tmp/rhythm/dance.md /opt/playbooks/stepmania/domain.md
-sed -i 's/stepmania_search in stepmania/rhythm_search in stepmania and guitar/g' /opt/agent/profile.acp.patch.yml
-cp /tmp/rhythm/rhythm.patch.yml dsh-rhythm/cordis.patch.yml
+    cp /tmp/rhythm/rhythm.patch.yml dsh-rhythm/cordis.patch.yml
 fi
 apt-get update
 apt-get install -y --no-install-recommends build-essential cmake libogg-dev libvorbis-dev

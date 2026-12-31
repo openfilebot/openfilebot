@@ -51,13 +51,15 @@ pnpm install --no-frozen-lockfile && pnpm -r build
 STACK=$PWD
 # Build the standalone downloader and link the same Prowlarr package used by discovery.
 (cd "$STACK/../dsh-tool-download" && pnpm install --frozen-lockfile --ignore-scripts && pnpm build &&
-  ln -sfn "$STACK/../dsh-arr/dsh-tool-prowlarr" node_modules/dsh-tool-prowlarr)
+  { test -e node_modules/dsh-tool-prowlarr || ln -s "$STACK/../dsh-arr/dsh-tool-prowlarr" node_modules/dsh-tool-prowlarr; })
+# Install the processor prerequisites documented in ../dsh-rhythm/README.md.
+(cd "$STACK/../dsh-rhythm" && pnpm install --frozen-lockfile --ignore-scripts && pnpm build)
 dsh plugin --profile herald add \
   "$STACK/dsh-exactly-once" "$STACK/dsh-wallet" "$STACK/dsh-wallet-ethereum" \
   "$STACK/dsh-wallet-tools" "$STACK/dsh-treasury" "$STACK/dsh-channel-xmtp" \
   "$STACK/dsh-storage-synapse" "$STACK/dsh-arkiv" "$STACK/dsh-erc8004" \
   "$STACK/dsh-bankr-launch" "$STACK/dsh-haven-aol" "$STACK/dsh-persona" \
-  "$STACK/../dsh-arr/dsh-tool-prowlarr" "$STACK/../dsh-tool-download" \
+  "$STACK/../dsh-arr/dsh-tool-prowlarr" "$STACK/../dsh-tool-download" "$STACK/../dsh-rhythm" \
   "$STACK/dsh-observatory" "$STACK/dsh-agent-herald" "$STACK/dsh-goal-autonomy"
 dsh plugin --profile herald add @xmtp/node-sdk@8.0.0
 pip3 install 'mutagen==1.48.1' # ID3 chapters for merged MP3s (process.md §1 step 2)

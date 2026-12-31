@@ -768,6 +768,17 @@ describe('operator CLI ergonomics (flight-check, bot-focus, ofm-launcher, root s
     expect(plan.bots.every(b => b.hasAvatar && b.skills.length >= 3)).toBe(true)
   })
 
+  it('routes both chart specialists through discovery refs and preserves Stepper release controls', () => {
+    for (const domain of ['stepmania', 'guitar']) {
+      const pb = loadPlaybook(domain)
+      expect(pb.soul).toContain('rhythm_search')
+      expect(pb.soul).toContain('download_file')
+    }
+    const skills = loadPlaybook('stepmania').skills
+    expect(skills.map(s => s.name)).toEqual(['release-gating', 'simfile-verify', 'acquisition', 'wallet-ops'])
+    expect(skills.map(s => s.text).join(' ')).toContain('sha256Plaintext')
+  })
+
   it('keeps guitar opt-in and loads the Fretboard instructions on request', () => {
     expect(inspectFleetPlan({}).bots.map(b => b.domainId)).not.toContain('guitar')
     const plan = inspectFleetPlan({ HAVEN_DOMAINS: 'guitar,stepmania' })

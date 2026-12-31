@@ -209,7 +209,9 @@ cd "$STACK/dsh-channel-xmtp" && npx tsdown 2>&1 | grep -E "Build complete|ERROR"
 cd "$STACK/dsh-goal-autonomy" && npx tsdown 2>&1 | grep -E "Build complete|ERROR" | tail -n 5
 cd "$STACK/dsh-wallet-tools" && npx tsdown 2>&1 | grep -E "Build complete|ERROR" | tail -n 5
 cd "$STACK/../dsh-arr/dsh-tool-prowlarr" && npx tsdown 2>&1 | grep -E "Build complete|ERROR" | tail -n 5
-cd "$STACK/../dsh-tool-download" && npx tsdown 2>&1 | grep -E "Build complete|ERROR" | tail -n 5
+(cd "$STACK/../dsh-tool-download" && pnpm install --frozen-lockfile --ignore-scripts && pnpm build &&
+  { test -e node_modules/dsh-tool-prowlarr || ln -s "$STACK/../dsh-arr/dsh-tool-prowlarr" node_modules/dsh-tool-prowlarr; })
+(cd "$STACK/../dsh-rhythm" && pnpm install --frozen-lockfile --ignore-scripts && pnpm build)
 cd "$STACK" && npx vitest run 2>&1 | grep -E "Test Files|Tests"
 
 echo ""

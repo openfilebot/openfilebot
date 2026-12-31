@@ -4,7 +4,7 @@
 # Runs under `/usr/bin/tini -s --` as PID 1, instantiates isolated hot HD wallets
 # (Index-0 Treasury Inbox + one isolated EVM wallet per active domain + ICP),
 # provisions isolated per-domain `DSH_HOME`s (`/data/domains/<domain>/dsh`) and
-# tool-scoped `acp-<domain>` profiles (`music`, `movies`, `tv`, `games`, `stepmania`),
+# tool-scoped `acp-<domain>` profiles (`music`, `movies`, `tv`, `games`, `stepmania`, plus optional `guitar`),
 # preseeds Prowlarr/qBittorrent/OpenMausBot fleet instances, reconciles upgrades
 # on existing `/data` volumes, hands ownership to `maus`, and execs `supervisord`.
 # Secrets stay in `/data` (0600) and are NEVER printed.
@@ -247,7 +247,7 @@ mkdir -p /data/logs /data/keys /data/downloads /data/downloads/torrents \
 # Optional Our Free Model (OFM) shared standalone loopback gateway (`ENABLE_OFM=1`).
 # Off by default; when enabled, pre-seeds `/data/ofm/settings.json` (0600,
 # managed distribution, loopback-only) and populates MODEL_BASE_URL, MODEL_ID,
-# and MODEL_API_KEY (forwardKey) across all 5 domain harnesses unless overridden.
+# and MODEL_API_KEY (forwardKey) across active domain harnesses unless overridden.
 case "$(printf '%s' "${ENABLE_OFM:-}" | tr '[:upper:]' '[:lower:]')" in
   1|true|yes|on)
     if [ ! -f "${OFM_CLI_PATH:-/opt/ofm/packages/standalone/cli.mjs}" ]; then
@@ -412,7 +412,7 @@ chown -R maus:maus /data/logs /data/keys /data/dsh /data/domains /data/home \
   "$OMB_DATA_DIR" /data/openmausbot-home
 
 if [ -f /opt/playbooks/harold/bot.md ]; then
-  log "Domain playbooks (/opt/playbooks/{music,movies,tv,games,stepmania}/bot.md; legacy /opt/playbooks/harold/bot.md) — bot-focus installs & binds all active domain bots on boot."
+  log "Domain playbooks (/opt/playbooks/{music,movies,tv,games,stepmania,guitar}/bot.md; legacy /opt/playbooks/harold/bot.md) — bot-focus installs & binds all active domain bots on boot."
 fi
 
 log "starting supervisor tree..."

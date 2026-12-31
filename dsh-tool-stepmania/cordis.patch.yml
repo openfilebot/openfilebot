@@ -1,9 +1,0 @@
-# dsh-tool-stepmania bundle: native StepMania / Etterna simfile & pack tools.
-# Mounted exclusively in the `acp-stepmania` specialist profile so other domain
-# harnesses never see StepMania tools in their tool list.
-- insert:
-    - id: tool-stepmania
-      name: 'dsh-tool-stepmania'
-      config:
-        etternaApiUrl: 'https://api.etternaonline.com/v2/packs'
-        timeoutMs: 12000

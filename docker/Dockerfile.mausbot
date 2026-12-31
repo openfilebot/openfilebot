@@ -186,25 +186,22 @@ COPY dsh-erc8004/ /opt/stack/dsh-erc8004/
 COPY dsh-bankr-launch/ /opt/stack/dsh-bankr-launch/
 COPY dsh-haven-aol/ /opt/stack/dsh-haven-aol/
 COPY dsh-persona/ /opt/stack/dsh-persona/
-# Same checked-out sources as CI. Rhythm is optional; the standalone downloader is not.
+# Same checked-out sources as CI. Always include rhythm and the standalone downloader.
 ARG DSH_ARR_REPO
 ARG DSH_ARR_REF
 ARG DSH_DOWNLOAD_REPO
 ARG DSH_DOWNLOAD_REF
 ARG DSH_RHYTHM_REPO
 ARG DSH_RHYTHM_REF
-ARG WITH_RHYTHM=0
 COPY docker/media-sources.sh /tmp/media-sources.sh
 RUN sh /tmp/media-sources.sh /opt/stack mausbot
 COPY docker/rhythm/ /tmp/rhythm/
-RUN if [ "$WITH_RHYTHM" = 1 ]; then sh /tmp/rhythm/install.sh mausbot; fi
+RUN sh /tmp/rhythm/install.sh mausbot
 COPY dsh-observatory/ /opt/stack/dsh-observatory/
 COPY dsh-exactly-once/ /opt/stack/dsh-exactly-once/
 COPY dsh-agent-herald/ /opt/stack/dsh-agent-herald/
 COPY dsh-goal-autonomy/ /opt/stack/dsh-goal-autonomy/
 COPY dsh-geo/ /opt/stack/dsh-geo/
-COPY dsh-tool-stepmania/ /opt/stack/dsh-tool-stepmania/
-ENV RHYTHM_ENABLED=${WITH_RHYTHM}
 
 # Pinned sibling SDK sources (keep in sync with docker/Dockerfile and ci.yml).
 # Download the pinned commit tarball via curl with retries instead of `git fetch`
@@ -243,9 +240,9 @@ RUN cd /opt/stack && pnpm install --no-frozen-lockfile --ignore-scripts \
 # Build the multi-domain `acp-<domain>` profile skeletons in `/opt/dsh-skel`
 # (plus legacy `acp`) so each specialist domain mounts ONLY its permitted
 # native tools (`dsh-tool-gazelle` exclusively in `acp-music`;
-# `dsh-tool-stepmania` exclusively in `acp-stepmania`):
+# `dsh-rhythm` exclusively in `acp-stepmania` and `acp-guitar`):
 RUN CORE_PLUGINS="/opt/stack/dsh-exactly-once /opt/stack/dsh-wallet /opt/stack/dsh-wallet-ethereum /opt/stack/dsh-wallet-tools /opt/stack/dsh-treasury /opt/stack/dsh-storage-synapse /opt/stack/dsh-arkiv /opt/stack/dsh-erc8004 /opt/stack/dsh-bankr-launch /opt/stack/dsh-haven-aol /opt/stack/dsh-persona /opt/stack/dsh-tool-prowlarr /opt/stack/dsh-tool-download /opt/stack/dsh-observatory /opt/stack/dsh-agent-herald /opt/stack/dsh-goal-autonomy /opt/stack/dsh-geo" \
-    && for dom in music movies tv games stepmania; do \
+    && for dom in music movies tv games stepmania guitar; do \
          DSH_HOME=/opt/dsh-skel dsh --profile "acp-$dom" --from-default-profile acp --dump-default-config > /dev/null; \
        done \
     && DSH_HOME=/opt/dsh-skel dsh plugin --profile acp add $CORE_PLUGINS /opt/stack/dsh-tool-gazelle \
@@ -253,26 +250,22 @@ RUN CORE_PLUGINS="/opt/stack/dsh-exactly-once /opt/stack/dsh-wallet /opt/stack/d
     && DSH_HOME=/opt/dsh-skel dsh plugin --profile acp-movies add $CORE_PLUGINS /opt/stack/dsh-tool-simkl /opt/stack/dsh-tool-tag \
     && DSH_HOME=/opt/dsh-skel dsh plugin --profile acp-tv add $CORE_PLUGINS /opt/stack/dsh-tool-simkl /opt/stack/dsh-tool-tag \
     && DSH_HOME=/opt/dsh-skel dsh plugin --profile acp-games add $CORE_PLUGINS \
-    && if [ "$WITH_RHYTHM" = 1 ]; then \
-         DSH_HOME=/opt/dsh-skel dsh --profile acp-guitar --from-default-profile acp --dump-default-config >/dev/null \
-         && DSH_HOME=/opt/dsh-skel dsh plugin --profile acp-guitar add $CORE_PLUGINS /opt/stack/dsh-rhythm \
-         && DSH_HOME=/opt/dsh-skel dsh plugin --profile acp-stepmania add $CORE_PLUGINS /opt/stack/dsh-rhythm \
-         && DSH_HOME=/opt/dsh-skel HAVEN_DOMAIN=guitar MODEL_BASE_URL=https://example.invalid/v1 MODEL_ID=test-model MODEL_API_KEY=dummy PROWLARR_API_KEY=dummy dsh --profile acp-guitar --patch /opt/agent/profile.acp.patch.yml --dump-config >/dev/null; \
-       else DSH_HOME=/opt/dsh-skel dsh plugin --profile acp-stepmania add $CORE_PLUGINS /opt/stack/dsh-tool-stepmania; fi \
-    && node -e "const fs=require('fs'); for(const p of ['acp','acp-music','acp-movies','acp-tv','acp-games','acp-stepmania']){const b=JSON.parse(fs.readFileSync('/opt/dsh-skel/profiles/'+p+'/package.json','utf8')).dsh?.profile?.bundles||[]; if(!b.includes('@deepseek-ai/dsh-acp-app')) throw new Error(p+' missing @deepseek-ai/dsh-acp-app');} console.log('acp-app bundle gate: OK');" \
+    && DSH_HOME=/opt/dsh-skel dsh plugin --profile acp-guitar add $CORE_PLUGINS /opt/stack/dsh-rhythm \
+    && DSH_HOME=/opt/dsh-skel dsh plugin --profile acp-stepmania add $CORE_PLUGINS /opt/stack/dsh-rhythm \
+    && node -e "const fs=require('fs'); for(const p of ['acp','acp-music','acp-movies','acp-tv','acp-games','acp-stepmania','acp-guitar']){const b=JSON.parse(fs.readFileSync('/opt/dsh-skel/profiles/'+p+'/package.json','utf8')).dsh?.profile?.bundles||[]; if(!b.includes('@deepseek-ai/dsh-acp-app')) throw new Error(p+' missing @deepseek-ai/dsh-acp-app');} console.log('acp-app bundle gate: OK');" \
     && cat /opt/agent/profile.acp.patch.yml /opt/agent/profile.acp.music.patch.yml > /tmp/music.patch.yml \
     && for prof in acp acp-music; do \
          DSH_HOME=/opt/dsh-skel dsh --profile "$prof" --dump-default-config > /dev/null \
          && DSH_HOME=/opt/dsh-skel HAVEN_DOMAIN=music MODEL_BASE_URL=https://example.invalid/v1 MODEL_ID=test-model MODEL_API_KEY=dummy PROWLARR_API_KEY=dummy \
             dsh --profile "$prof" --patch /tmp/music.patch.yml --dump-config > /dev/null; \
        done \
-    && for dom in movies tv games stepmania; do \
+    && for dom in movies tv games stepmania guitar; do \
          DSH_HOME=/opt/dsh-skel dsh --profile "acp-$dom" --dump-default-config > /dev/null \
          && DSH_HOME=/opt/dsh-skel HAVEN_DOMAIN="$dom" MODEL_BASE_URL=https://example.invalid/v1 MODEL_ID=test-model MODEL_API_KEY=dummy PROWLARR_API_KEY=dummy \
             dsh --profile "acp-$dom" --patch /opt/agent/profile.acp.patch.yml --dump-config > /dev/null; \
        done \
     && rm -f /tmp/music.patch.yml \
-    && node --input-type=module -e "await import('/opt/stack/dsh-wallet/lib/index.js'); await import('/opt/stack/dsh-geo/lib/index.js'); await import('/opt/stack/dsh-tool-gazelle/lib/index.js'); await import('/opt/stack/dsh-tool-simkl/lib/index.js'); await import('/opt/stack/dsh-tool-tag/lib/index.js'); await import('/opt/stack/dsh-tool-stepmania/lib/index.js'); await import('/opt/stack/dsh-tool-download/lib/index.js'); await import('/opt/stack/dsh-observatory/lib/index.js'); await import('/opt/stack/dsh-exactly-once/lib/index.js'); await import('/opt/stack/dsh-agent-herald/lib/index.js'); await import('/opt/agent/ofm-core.mjs'); await import('/opt/agent/domains.mjs'); await import('/opt/agent/haven-fund.mjs'); await import('/opt/agent/seed-openmausbot-core.mjs'); await import('/opt/agent/bot-focus-core.mjs'); await import('/opt/agent/acp-stdout-guard.mjs'); console.log('mausbot multi-domain stack import gate: OK')" \
+    && node --input-type=module -e "await import('/opt/stack/dsh-wallet/lib/index.js'); await import('/opt/stack/dsh-geo/lib/index.js'); await import('/opt/stack/dsh-tool-gazelle/lib/index.js'); await import('/opt/stack/dsh-tool-simkl/lib/index.js'); await import('/opt/stack/dsh-tool-tag/lib/index.js'); await import('/opt/stack/dsh-rhythm/lib/index.js'); await import('/opt/stack/dsh-tool-download/lib/index.js'); await import('/opt/stack/dsh-observatory/lib/index.js'); await import('/opt/stack/dsh-exactly-once/lib/index.js'); await import('/opt/stack/dsh-agent-herald/lib/index.js'); await import('/opt/agent/ofm-core.mjs'); await import('/opt/agent/domains.mjs'); await import('/opt/agent/haven-fund.mjs'); await import('/opt/agent/seed-openmausbot-core.mjs'); await import('/opt/agent/bot-focus-core.mjs'); await import('/opt/agent/acp-stdout-guard.mjs'); console.log('mausbot multi-domain stack import gate: OK')" \
     && node --check /opt/agent/seed-openmausbot.mjs && node --check /opt/agent/bot-focus.mjs \
     && node --check /opt/agent/ofm-core.mjs && node --check /opt/agent/ofm-launcher.mjs \
     && node --check /opt/agent/domains.mjs && node --check /opt/agent/haven-fund.mjs \
@@ -294,12 +287,12 @@ RUN CORE_PLUGINS="/opt/stack/dsh-exactly-once /opt/stack/dsh-wallet /opt/stack/d
          done; \
        done \
     && chown -R maus:maus /tmp/maus-skel-test \
-    && for dom in movies tv games stepmania; do \
+    && for dom in movies tv games stepmania guitar; do \
          runuser -u maus -- env "PATH=$PATH" DSH_HOME=/tmp/maus-skel-test HAVEN_DOMAIN="$dom" \
            MODEL_BASE_URL=https://example.invalid/v1 MODEL_ID=test-model MODEL_API_KEY=dummy PROWLARR_API_KEY=dummy \
            dsh --profile "acp-$dom" --patch /opt/agent/profile.acp.patch.yml --dump-config > /dev/null; \
        done \
-    && runuser -u maus -- env "PATH=$PATH" node --input-type=module -e "await import('/opt/stack/dsh-wallet/lib/index.js'); await import('/opt/stack/dsh-tool-stepmania/lib/index.js'); await import('/opt/stack/dsh-tool-download/lib/index.js'); await import('/opt/stack/dsh-observatory/lib/index.js'); await import('/opt/stack/dsh-agent-herald/lib/index.js'); console.log('maus non-root import gate: OK')" \
+    && runuser -u maus -- env "PATH=$PATH" node --input-type=module -e "await import('/opt/stack/dsh-wallet/lib/index.js'); await import('/opt/stack/dsh-rhythm/lib/index.js'); await import('/opt/stack/dsh-tool-download/lib/index.js'); await import('/opt/stack/dsh-observatory/lib/index.js'); await import('/opt/stack/dsh-agent-herald/lib/index.js'); console.log('maus non-root import gate: OK')" \
     && rm -rf /tmp/maus-skel-test
 
 # Keep ACP/dsh sessions resident so tool-driven background work (e.g. a

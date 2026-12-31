@@ -49,7 +49,7 @@ dsh plugin --profile <name> add @ebony-vinyl/dsh-our-free-model
 | [`dsh-tool-prowlarr`](https://github.com/openfilebot/dsh-arr/tree/main/dsh-tool-prowlarr) | Prowlarr indexer search bridge (in sibling `dsh-arr` repo) | `prowlarr_indexers` / `prowlarr_search` read-only tools via `ctx.tools` |
 | [`dsh-tool-gazelle`](https://github.com/openfilebot/dsh-arr/tree/main/dsh-tool-gazelle) | Gazelle music ontology & SQLite graph (in sibling `dsh-arr` repo) | single `gazelle_music` tool via `ctx.tools` |
 | [`dsh-tool-download`](https://github.com/openfilebot/dsh-tool-download) | Standalone downloader for provider references, direct URLs and torrents | `download_file`, `download_status`, `list_downloads` |
-| [`dsh-rhythm`](https://github.com/openfilebot/dsh-rhythm) | [Optional guitar and dance discovery](docker/rhythm/README.md) | `rhythm_search` |
+| [`dsh-rhythm`](https://github.com/openfilebot/dsh-rhythm) | [Guitar and dance discovery](docker/rhythm/README.md) | `rhythm_search` |
 
 ## Composition
 

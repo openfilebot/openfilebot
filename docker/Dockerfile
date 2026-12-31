@@ -114,18 +114,17 @@ COPY dsh-erc8004/ /opt/stack/dsh-erc8004/
 COPY dsh-bankr-launch/ /opt/stack/dsh-bankr-launch/
 COPY dsh-haven-aol/ /opt/stack/dsh-haven-aol/
 COPY dsh-persona/ /opt/stack/dsh-persona/
-# Same checked-out sources as CI. Rhythm is optional; the standalone downloader is not.
+# Same checked-out sources as CI. Always include rhythm and the standalone downloader.
 ARG DSH_ARR_REPO
 ARG DSH_ARR_REF
 ARG DSH_DOWNLOAD_REPO
 ARG DSH_DOWNLOAD_REF
 ARG DSH_RHYTHM_REPO
 ARG DSH_RHYTHM_REF
-ARG WITH_RHYTHM=0
 COPY docker/media-sources.sh /tmp/media-sources.sh
 RUN sh /tmp/media-sources.sh /opt/stack native
 COPY docker/rhythm/ /tmp/rhythm/
-RUN if [ "$WITH_RHYTHM" = 1 ]; then sh /tmp/rhythm/install.sh native; fi
+RUN sh /tmp/rhythm/install.sh native
 COPY dsh-observatory/ /opt/stack/dsh-observatory/
 COPY dsh-exactly-once/ /opt/stack/dsh-exactly-once/
 COPY dsh-agent-herald/ /opt/stack/dsh-agent-herald/
@@ -173,13 +172,12 @@ RUN dsh plugin --profile agent add \
       /opt/stack/dsh-arkiv /opt/stack/dsh-erc8004 \
       /opt/stack/dsh-bankr-launch /opt/stack/dsh-haven-aol \
       /opt/stack/dsh-persona /opt/stack/dsh-tool-prowlarr \
-      /opt/stack/dsh-tool-gazelle \
+      /opt/stack/dsh-tool-gazelle /opt/stack/dsh-rhythm \
       /opt/stack/dsh-tool-download /opt/stack/dsh-observatory \
       /opt/stack/dsh-agent-herald /opt/stack/dsh-goal-autonomy /opt/stack/dsh-geo \
-    && if [ "$WITH_RHYTHM" = 1 ]; then dsh plugin --profile agent add /opt/stack/dsh-rhythm; fi \
     && dsh plugin --profile agent add @xmtp/node-sdk@8.0.0 \
     && dsh --profile agent --dump-default-config > /dev/null \
-    && node --input-type=module -e "await import('/opt/stack/dsh-wallet/lib/index.js'); await import('/opt/stack/dsh-geo/lib/index.js'); await import('/opt/stack/dsh-channel-xmtp/lib/index.js'); await import('/opt/stack/dsh-tool-gazelle/lib/index.js'); await import('/opt/stack/dsh-tool-download/lib/index.js'); await import('/opt/stack/dsh-observatory/lib/index.js'); await import('/opt/stack/dsh-exactly-once/lib/index.js'); await import('/opt/stack/dsh-agent-herald/lib/index.js'); console.log('stack import gate: OK')" \
+    && node --input-type=module -e "await import('/opt/stack/dsh-wallet/lib/index.js'); await import('/opt/stack/dsh-geo/lib/index.js'); await import('/opt/stack/dsh-channel-xmtp/lib/index.js'); await import('/opt/stack/dsh-tool-gazelle/lib/index.js'); await import('/opt/stack/dsh-tool-download/lib/index.js'); await import('/opt/stack/dsh-rhythm/lib/index.js'); await import('/opt/stack/dsh-observatory/lib/index.js'); await import('/opt/stack/dsh-exactly-once/lib/index.js'); await import('/opt/stack/dsh-agent-herald/lib/index.js'); console.log('stack import gate: OK')" \
     && { dsh --version; \
          sha256sum /opt/dsh-skel/profiles/agent/package.json /opt/stack/pnpm-lock.yaml; \
          [ ! -f /opt/dsh-skel/profiles/agent/pnpm-lock.yaml ] || sha256sum /opt/dsh-skel/profiles/agent/pnpm-lock.yaml; \

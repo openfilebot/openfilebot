@@ -1,7 +1,7 @@
 #!/bin/sh
 # dsh-acp-wrapper.sh — CLI entrypoint OpenMausBot invokes for every Haven Web3
 # DeepSeek Harness engine instance (`dsh-music`, `dsh-movies`, `dsh-tv`,
-# `dsh-games`, `dsh-stepmania`, plus legacy `deepseek`).
+# `dsh-games`, `dsh-stepmania`, `dsh-guitar`, plus legacy `deepseek`).
 #
 # - Routes `HAVEN_DOMAIN=<domain>` to isolated `DSH_HOME=/data/domains/<domain>/dsh`
 #   and rewrites `--profile acp` -> `--profile acp-<domain>` when that specialist

@@ -1,10 +1,10 @@
 ---
 name: acquisition
-description: StepMania & Etterna pack discovery via stepmania_search + download_file
+description: StepMania & Etterna pack discovery via rhythm_search + download_file
 ---
 
 # StepMania Pack Acquisition
 
-1. Search EtternaOnline pack catalog first with `stepmania_search` (`query`: pack name or skillset).
-2. Pass the chosen `downloadUrl` (or a `prowlarr_search` fallback torrent magnet) to `download_file`.
-3. When the download finishes, hand off to `skills/simfile-verify`.
+1. Call `rhythm_search` with `source: "stepmania"`, `instrument: "dance"` and the requested query, meter, BPM or difficulty constraints.
+2. If multiple releases match, compare them before choosing. Never substitute a metadata-only entry or a raw URL.
+3. Pass the chosen `ref` unchanged to `download_file`. Wait for notification, then apply the simfile-verify checks.

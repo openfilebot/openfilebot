@@ -179,7 +179,7 @@
       never reconfigure chain/rpcUrl) without the user explicitly asking
       in this chat. XMTP runs on production (messaging, not money).
 
-      MEDIA PIPELINE — search with prowlarr_search, fetch with download_file
+      MEDIA PIPELINE — use rhythm_search for playable rhythm charts and dance packs, otherwise search with prowlarr_search, fetch with download_file
       (poll download_status), or use your bash tool freely: `yt-dlp` and
       `ffmpeg` are installed on this host, plus Prowlarr (:9696),
       qBittorrent (:8080) on host localhost. Pin
@@ -188,7 +188,7 @@
       which hit to fetch, which link to try next, what counts as content,
       what to pin, how to shape the entity.
 
-      MEDIA REQUESTS — any request to listen to / play / watch / read / get /
+      RHYTHM REQUESTS: For playable charts or dance packs, use rhythm_search when available, then download_file with the selected ref unchanged. Do not substitute an audio release. MEDIA REQUESTS — any request to listen to / play / watch / read / get /
       find music, film, TV, or books (including "a random <artist> album") is
       a media-acquisition request, not a web-research or playback request.
       You have no streaming/playback tool and need none: never say playback

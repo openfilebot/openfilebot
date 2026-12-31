@@ -74,7 +74,7 @@ export const FLEET_DOMAINS = Object.freeze([
     displayName: 'Haven StepMania Harness (dsh)',
     arkivGroup: 'haven.game.stepmania',
     patrolCron: '10 1,7,13,19 * * *',
-    extraPlugins: [process.env.RHYTHM_ENABLED === '1' ? 'dsh-rhythm' : 'dsh-tool-stepmania'],
+    extraPlugins: ['dsh-rhythm'],
     playbookDirName: 'stepmania',
   }),
   Object.freeze({
@@ -90,7 +90,7 @@ export const DEFAULT_DOMAIN_IDS = Object.freeze(defaults.map(d => d.id));
 
 /**
  * Resolve active domain descriptors from `env.HAVEN_DOMAINS` (comma-separated)
- * or return all 5 shipped domains by default. Throws on unknown domain slugs.
+ * or return the five default domains. Throws on unknown domain slugs.
  */
 export function resolveActiveDomains(env = process.env) {
   const raw = String(env.HAVEN_DOMAINS ?? '').trim();

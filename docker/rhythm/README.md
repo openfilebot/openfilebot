@@ -1,24 +1,21 @@
-# Optional rhythm build
+# Rhythm integration
 
 Only the OpenFileBot checkout is needed. From its root run:
 
 ~~~sh
-wslc build -f docker/Dockerfile.mausbot --build-arg WITH_RHYTHM=1 -t openfilebot-rhythm:local .
+wslc build -f docker/Dockerfile.mausbot -t openfilebot-rhythm:local .
 ~~~
 
 Both Dockerfiles and CI use [the same pinned sources](../media-sources.sh).
-The standalone downloader is always installed. WITH_RHYTHM defaults to 0:
-the GUI keeps its existing StepMania tools unless you enable the new bundle.
-With WITH_RHYTHM=1 the native image adds rhythm_search to the agent profile;
-the GUI mounts the bundle only in acp-guitar and acp-stepmania.
+Both include the standalone downloader and rhythm discovery. The native image adds
+rhythm_search to the agent profile; the GUI mounts the bundle only in acp-guitar and acp-stepmania.
 To verify both plugins without an image build, run `sh docker/test-media.sh`
 with pnpm 12, Node 24+, Git, Python 3 and FFmpeg installed.
 
-The rhythm build gives Stepper and Fretboard the same rhythm_search tool.
+Stepper and Fretboard share rhythm_search.
 Set HAVEN_DOMAINS=music,movies,tv,games,stepmania,guitar to include Fretboard,
 or HAVEN_DOMAINS=guitar,stepmania for just these two. Guitar is not in the
 default fleet. The existing wallet indices are unchanged; guitar uses 6.
-Do not activate guitar on a standard image.
 
 Optional read-only inputs at startup:
 

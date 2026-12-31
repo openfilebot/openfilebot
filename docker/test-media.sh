@@ -10,7 +10,7 @@ else
     trap 'rm -rf "$root"' EXIT
 fi
 cp package.json pnpm-workspace.yaml tsconfig.base.json .npmrc "$root/"
-WITH_RHYTHM=1 sh docker/media-sources.sh "$root" mausbot
+sh docker/media-sources.sh "$root" mausbot
 cd "$root"
 pnpm install --no-frozen-lockfile --ignore-scripts
 pnpm -r --workspace-concurrency=1 build

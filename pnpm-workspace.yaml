@@ -14,7 +14,6 @@ packages:
   - dsh-exactly-once
   - dsh-agent-herald
   - dsh-goal-autonomy
-  - dsh-tool-stepmania
   - dsh-geo
 
 # pnpm 11 defaults verifyDepsBeforeRun to `install`. A `pnpm install

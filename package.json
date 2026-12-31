@@ -1,7 +1,7 @@
 {
   "name": "dsh-haven-workspace",
   "private": true,
-  "description": "OpenFileBot DSH plugin workspace. Images consume media discovery from dsh-arr, acquisition from dsh-tool-download, and optional rhythm discovery from dsh-rhythm.",
+  "description": "OpenFileBot DSH plugin workspace. Images consume media discovery from dsh-arr, acquisition from dsh-tool-download, and rhythm discovery from dsh-rhythm.",
   "type": "module",
   "scripts": {
     "build": "pnpm -r run build",
