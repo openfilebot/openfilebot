@@ -16,13 +16,17 @@ if blocked, report the failed step and what remains unfinished.
 
 ## Rules
 
-- Mutagen CHAP `element_id`s must start at **1**, not 0; ranges are
-  contiguous and must cover the whole track/album duration.
+- Start at zero. Round cumulative audio boundaries to milliseconds, not
+  individual durations. Account for edits; exclude MP3 encoder padding.
+  End each chapter where the next begins, the last at the audio end.
+- Number CHAP IDs as strings from "1". List them in one top-level
+  CTOC (`flags=3`) in playback order.
 - Pass `sub_frames` to `mutagen.id3.CHAP(...)` as a **list** of frame objects
   (e.g. `sub_frames=[TIT2(encoding=3, text=title)]`), never a dict. When
   reading back parsed `CHAP` frames, `chap.sub_frames` is a **dict** keyed by
   frame ID (use `chap.sub_frames['TIT2'].text[0]` or `chap.sub_frames.values()`).
-- Embed front-cover artwork so players that ignore chapters still show art.
+- Embed the supplied front cover without re-encoding it (APIC `type=3`,
+  matching MIME type). If unavailable, report missing art, not a failed encode.
 - Reopen the finished MP3 with Mutagen. Check the front cover, ordered
   chapter table, titles and boundaries against the selected tracks. Use
   ffprobe to confirm the audio duration and chapters are readable.
