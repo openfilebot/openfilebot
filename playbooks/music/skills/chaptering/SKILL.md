@@ -1,16 +1,18 @@
 ---
 name: chaptering
-description: FLAC-to-MP3 conversion with embedded artwork and ID3 chapters (ffmpeg + mutagen)
+description: Save tracks, playlists or albums as one MP3 with artwork and ID3 chapters (ffmpeg + Mutagen)
 ---
 
 # Chaptering
 
-The image ships `ffmpeg` and `python3-mutagen`. Pipeline:
+Quote paths and work in the writable workspace. Join decoded tracks in the selected order
+with ffmpeg and encode once to a new MP3. Write CHAP and CTOC with python3-mutagen.
 
-1. Decode FLAC → WAV/PCM with ffmpeg (quote all paths).
-2. Encode chaptered MP3 with ffmpeg, embedding album artwork.
-3. ffmpeg cannot write ID3 CHAP/CTOC frames into MP3 — write the chapter
-   table with python3-mutagen afterwards.
+Read the shell result: a nonzero exit code means failure. Check stderr
+and inspect any existing output before acting. A silent command may have
+succeeded. Verify the file instead of repeating the command. Retry only after
+correcting the cause or confirming a relevant change. Preserve originals;
+if blocked, report the failed step and what remains unfinished.
 
 ## Rules
 
