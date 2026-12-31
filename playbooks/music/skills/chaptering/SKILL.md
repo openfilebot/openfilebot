@@ -21,5 +21,8 @@ The image ships `ffmpeg` and `python3-mutagen`. Pipeline:
   reading back parsed `CHAP` frames, `chap.sub_frames` is a **dict** keyed by
   frame ID (use `chap.sub_frames['TIT2'].text[0]` or `chap.sub_frames.values()`).
 - Embed front-cover artwork so players that ignore chapters still show art.
-- Verify the result: re-read tags with mutagen and confirm every chapter
-  title/time survived, then hand the MP3 to `skills/release-gating`.
+- Reopen the finished MP3 with Mutagen. Check the front cover, ordered
+  chapter table, titles and boundaries against the selected tracks. Use
+  ffprobe to confirm the audio duration and chapters are readable.
+- For a local save, report the verified file and stop. Use
+  `skills/release-gating` only for an explicitly authorized release.
