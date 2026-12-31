@@ -14,17 +14,28 @@ const PERSONA_FILES = [
 
 describe('media-request steering', () => {
   for (const file of PERSONA_FILES) {
-    it(`${file} routes listen/play requests to prowlarr_search, not the browser`, async () => {
+    it(`${file} separates playable charts, indexed releases and search-only requests`, async () => {
       const text = await readFile(new URL(file, import.meta.url), 'utf8')
       expect(text).toContain('MEDIA REQUESTS')
-      expect(text).toContain('prowlarr_search')
+      expect(text).toContain('playable charts or dance packs use rhythm_search')
+      expect(text).toContain('indexed releases use prowlarr_search')
       expect(text).toContain('random <artist> album')
-      expect(text).toMatch(/never (say playback|open)/)
-      expect(text).toContain('Wikipedia')
-      expect(text).toContain('download_file')
-      expect(text).toContain('never silently fall back to')
+      expect(text).toContain('do not switch to a browser')
+      expect(text).toContain('search-only requests stop at results')
+      expect(text).toContain('selected ref unchanged to download_file')
+      expect(text).toContain('Publish only when authorized')
+      expect(text).not.toMatch(/first action: prowlarr_search|poll `?download_status/i)
     })
   }
+
+  it('keeps the routing policy consistent across deployment overrides', async () => {
+    const rules = await Promise.all(PERSONA_FILES.map(async file => {
+      const text = await readFile(new URL(file, import.meta.url), 'utf8')
+      return text.match(/MEDIA REQUESTS: .*?Publish only when authorized\./)?.[0]
+    }))
+    expect(rules[0]).toContain('direct download URL or magnet')
+    expect(new Set(rules).size).toBe(1)
+  })
 
   it('tool descriptions carry the same routing without any persona', async () => {
     const media = process.env.OPENFILEBOT_MEDIA_DIR
@@ -32,9 +43,13 @@ describe('media-request steering', () => {
       : new URL('../../../dsh-arr/dsh-tool-prowlarr/src/index.ts', import.meta.url), 'utf8')
     const acquisition = await readFile(media ? `${media}/dsh-tool-download/src/index.ts`
       : new URL('../../../dsh-tool-download/src/index.ts', import.meta.url), 'utf8')
-    expect(prowlarr).toContain('FIRST tool for any media request')
-    expect(prowlarr).toContain('a random <artist> album')
-    expect(acquisition).toContain('how listen/play/watch/read requests are fulfilled')
+    const rhythm = await readFile(media ? `${media}/dsh-rhythm/src/index.ts`
+      : new URL('../../../dsh-rhythm/src/index.ts', import.meta.url), 'utf8')
+    expect(prowlarr).not.toMatch(/FIRST tool for any media request|acquire_submit/i)
+    expect(prowlarr).toContain('selected ref unchanged to download_file')
+    expect(rhythm).toContain('selected ref unchanged to download_file')
+    expect(acquisition).toContain('Opaque reference from a discovery tool')
+    expect(acquisition).not.toContain('after prowlarr_search picks a hit')
   })
 })
 

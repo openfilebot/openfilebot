@@ -16,9 +16,9 @@ checkout() {
 }
 
 checkout dsh-arr "${DSH_ARR_REPO:-https://github.com/openfilebot/dsh-arr.git}" \
-    "${DSH_ARR_REF:-e7c04c09c870b257099795801de8259f6bd4c288}"
+    "${DSH_ARR_REF:-e335961118cd82b2e132ccbf491a0d02fe7570e8}"
 checkout dsh-tool-download "${DSH_DOWNLOAD_REPO:-https://github.com/openfilebot/dsh-tool-download.git}" \
-    "${DSH_DOWNLOAD_REF:-c5f8cb3e96da57e200af0992ffcebb82c16b81d7}"
+    "${DSH_DOWNLOAD_REF:-dd5bec2c72b5b3e461f765448046fcf78352843d}"
 checkout dsh-rhythm "${DSH_RHYTHM_REPO:-https://github.com/openfilebot/dsh-rhythm.git}" \
     "${DSH_RHYTHM_REF:-b7695bc3831fe3b59b51a823f9de5f0228e5c736}"
 

@@ -1,12 +1,11 @@
 ---
 name: acquisition
-description: Album acquisition workflow via Prowlarr indexers + qBittorrent (both shipped in the image)
+description: Select an album release with prowlarr_search and acquire it with download_file
 ---
 
 # Acquisition
 
-1. Search indexers through Prowlarr (configured in the container's
-   `/data` state; credentials live there, never in this playbook).
+1. Use `prowlarr_search` with type `music` and the requested artist and release.
 2. Pick the best release automatically by **quality and swarm health**
    rather than raw API order: prefer lossless FLAC (CD Log+Cue or WEB) with
    healthy seeders (`seeders >= 1`) over low-seeder MP3s, and avoid transcoding
@@ -20,14 +19,10 @@ description: Album acquisition workflow via Prowlarr indexers + qBittorrent (bot
      acquire or release an album — only show a ranked table (with `ref` ID,
      format/source, size, and seeders) if the user explicitly asked to
      search/browse without downloading.
-3. Send the chosen release to qBittorrent-nox; wait for completion.
-   - **Stalled-download fallback**: do not wait indefinitely on dead swarms.
-     If a torrent stays at `0%` (`stalledDL`) with zero active peers for ~2
-     minutes, remove it from qBittorrent and immediately swap in a well-seeded
-     alternative release or another artist-graph candidate so the pipeline
-     finishes autonomously.
+3. Pass the selected `ref` unchanged to `download_file` and wait for completion.
+   On confirmed failure, try another seeded release of the same work that meets the user’s constraints. Do not resubmit pending jobs.
 4. Verify the download: expected track count, FLAC integrity, artwork present.
-5. Convert per `skills/chaptering`, then seal per `skills/release-gating`.
+5. For an authorized release, follow `skills/chaptering` and `skills/release-gating`.
 
 Never commit indexer credentials, wallet keys, or download paths containing
 secrets to this repo — they belong in the container's `/data` volume only.

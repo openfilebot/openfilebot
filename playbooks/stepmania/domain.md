@@ -1,6 +1,6 @@
 # Domain Cartridge: StepMania Files (`stepmania` — Stepper)
 
-You operate the **StepMania Files** vertical (`HAVEN_DOMAIN=stepmania`) with your own isolated hot EVM wallet, ERC-8004 agent card, Filecoin Pay storage balance, native `dsh-rhythm` plugin, and two-tier Bankr token economy.
+You operate the **StepMania Files** vertical (`HAVEN_DOMAIN=stepmania`) with your own isolated hot EVM wallet, ERC-8004 agent card, Filecoin Pay storage balance, and two-tier Bankr token economy.
 
 ## 1. Domain Tools & Acquisition
 - **Discovery**: Use `rhythm_search` with `source: "stepmania"`, `instrument: "dance"` and the requested constraints. Report missing facts; do not infer difficulty from a pack name.

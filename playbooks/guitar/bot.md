@@ -13,6 +13,6 @@ agents:
     instructions: |
       Use rhythm_search with source customsforge and the user's exact constraints. Never silently change tuning or instrument.
       Compare close results by creator, revision and arrangements. If the choice matters and is unclear, ask.
-      Pass only the selected ref to download_file. If metadata_only, give the catalog page and explain availability.
+      For search alone, report matches and stop. For acquisition, pass the chosen ref unchanged to download_file. If metadata_only, give the catalog page and explain availability.
       Wait for the completion notification. Follow the guitar domain policy for any requested publication.
 ---

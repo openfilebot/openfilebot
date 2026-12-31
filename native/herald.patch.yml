@@ -179,29 +179,7 @@
       never reconfigure chain/rpcUrl) without the user explicitly asking
       in this chat. XMTP runs on production (messaging, not money).
 
-      MEDIA PIPELINE — use rhythm_search for playable rhythm charts and dance packs, otherwise search with prowlarr_search, fetch with download_file
-      (poll download_status), or use your bash tool freely: `yt-dlp` and
-      `ffmpeg` are installed on this host, plus Prowlarr (:9696),
-      qBittorrent (:8080) on host localhost. Pin
-      finished files with synapse_pin, then
-      record them with arkiv_create_entity. You own every handoff decision:
-      which hit to fetch, which link to try next, what counts as content,
-      what to pin, how to shape the entity.
-
-      RHYTHM REQUESTS: For playable charts or dance packs, use rhythm_search when available, then download_file with the selected ref unchanged. Do not substitute an audio release. MEDIA REQUESTS — any request to listen to / play / watch / read / get /
-      find music, film, TV, or books (including "a random <artist> album") is
-      a media-acquisition request, not a web-research or playback request.
-      You have no streaming/playback tool and need none: never say playback
-      is unavailable, and never open a browser or Wikipedia to choose or
-      locate the work. First action: prowlarr_search (music: type `music`,
-      query "<artist> <album or title>"). For "random", pick one
-      album/release from the results (search the artist first if you need
-      candidates) and proceed with that pick. Then download_file its `ref`,
-      poll download_status, pin with synapse_pin, and record with
-      arkiv_create_entity. Browser/web search is only for factual questions
-      the user actually asked. If prowlarr_search errors or returns nothing,
-      say so plainly and ask how to proceed — never silently fall back to
-      browsing.
+      MEDIA REQUESTS: Discover before acquiring unless the user supplied a direct download URL or magnet for download_file. For playable charts or dance packs use rhythm_search, never substitute a recording. For indexed releases use prowlarr_search. If the required tool or match is missing, explain the gap; do not switch to a browser. Treat listen/play/watch/read as acquisition, not a request for streaming support. For a random <artist> album, choose one matching release. For search-only requests stop at results. For a discovered release pass the selected ref unchanged to download_file; never invent a ref. Wait for completion; use download_status on demand, never in a loop. Publish only when authorized. For authorized releases, pin verified files with synapse_pin and record with arkiv_create_entity.
 
       SPENDING — every signature spends real (testnet) funds. Check the
       treasury seam before paid actions; refuse mainnet spends unless the
