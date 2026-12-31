@@ -2,7 +2,7 @@
 
 **OpenFileBot** is a sovereign web3 agent built on the DeepSeek Harness: an XMTP-reachable agent with wallet custody, treasury survival policy, Synapse storage pinning, and media acquisition — every capability a standalone plugin, composed at the seam.
 
-> Repo: [openfilebot/openfilebot](https://github.com/openfilebot/openfilebot) · Sibling media-discovery plugins: [openfilebot/dsh-arr](https://github.com/openfilebot/dsh-arr) (`dsh-tool-gazelle`, `dsh-tool-prowlarr`)
+> Repo: [openfilebot/openfilebot](https://github.com/openfilebot/openfilebot) · [Media catalogs](https://github.com/openfilebot/dsh-arr) · [Downloads](https://github.com/openfilebot/dsh-tool-download) · [Rhythm](https://github.com/openfilebot/dsh-rhythm)
 
 Reimplementation of the sovereign web3 agent harness using DeepSeek Harness as core, where everything is a plug-in. Replaces https://github.com/openfilebot/haven-core and https://github.com/openfilebot/haven-adapters.
 
@@ -48,7 +48,8 @@ dsh plugin --profile <name> add @ebony-vinyl/dsh-our-free-model
 | [`dsh-geo`](./dsh-geo) | Geo open knowledge graph over [`@geoprotocol/geo-sdk`](https://www.npmjs.com/package/@geoprotocol/geo-sdk) ([Geo v1 docs](https://www.geobrowser.io/docs/)) | `ctx.geo` (`GeoClient`) + `geo_graph` tool via `ctx.tools` (anonymous public reads, `geo-edit/v1` branches, owner-gated proposals, optional `ctx.wallet` x402 top-ups, untrusted-data envelopes) |
 | [`dsh-tool-prowlarr`](https://github.com/openfilebot/dsh-arr/tree/main/dsh-tool-prowlarr) | Prowlarr indexer search bridge (in sibling `dsh-arr` repo) | `prowlarr_indexers` / `prowlarr_search` read-only tools via `ctx.tools` |
 | [`dsh-tool-gazelle`](https://github.com/openfilebot/dsh-arr/tree/main/dsh-tool-gazelle) | Gazelle music ontology & SQLite graph (in sibling `dsh-arr` repo) | single `gazelle_music` tool via `ctx.tools` |
-| `dsh-tool-download` (sibling [`dsh-arr`](https://github.com/openfilebot/dsh-arr) repo) | Download arm (Haven `acquisition/` port, torrent clients outsourced) | `download_file` / `download_status` tools via `ctx.tools`; qBittorrent backend, no wallet seam |
+| [`dsh-tool-download`](https://github.com/openfilebot/dsh-tool-download) | Standalone downloader for provider references, direct URLs and torrents | `download_file`, `download_status`, `list_downloads` |
+| [`dsh-rhythm`](https://github.com/openfilebot/dsh-rhythm) | [Optional guitar and dance discovery](docker/rhythm/README.md) | `rhythm_search` |
 
 ## Composition
 
@@ -146,7 +147,7 @@ requests signatures* — maps to one dsh pattern used everywhere here:
 ## Development
 
 ```sh
-pnpm install       # workspace install (sibling ../dsh-arr and ../haven-aol needed for file: deps)
+pnpm install       # workspace install (../haven-aol is needed for file: deps)
 pnpm run build     # tsdown → lib/ per package
 pnpm test          # vitest; specs live in <package>/tests/**
 ```

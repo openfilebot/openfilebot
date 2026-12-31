@@ -25,10 +25,6 @@ jobs:
             && git remote add origin https://github.com/openfilebot/haven-aol.git \
             && git fetch -q --depth 1 origin bdccfa958f4bb536e3cda30081db1a07a1ea9fb5 \
             && git checkout -q FETCH_HEAD && cd ..
-          git init -q dsh-arr && cd dsh-arr \
-            && git remote add origin https://github.com/openfilebot/dsh-arr.git \
-            && git fetch -q --depth 1 origin dece3f432c7993776a56667d7f1630524be59552 \
-            && git checkout -q FETCH_HEAD && cd ..
           # dsh-bankr-launch's @bankr/launch-sdk comes from npm (pinned
           # in its package.json) — no sibling clone needed.
 
@@ -48,12 +44,16 @@ jobs:
           npm install -g pnpm@12.31.0
           pnpm --version
 
-      - name: Build sibling dsh-arr
+      - name: Build pinned media packages and test the rhythm download handoff
         run: |
           set -euo pipefail
-          # Sibling packages (dsh-tool-prowlarr/-gazelle/-download) build here;
-          # their lib/ must exist before stack install.
-          cd ../dsh-arr && pnpm install --frozen-lockfile --ignore-scripts && pnpm -r run build
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          export OPENFILEBOT_MEDIA_DIR="$RUNNER_TEMP/openfilebot-media"
+          sh docker/test-media.sh
+          echo "OPENFILEBOT_MEDIA_DIR=$OPENFILEBOT_MEDIA_DIR" >> "$GITHUB_ENV"
 
       - name: Install
         run: pnpm install --frozen-lockfile

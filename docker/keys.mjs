@@ -174,6 +174,7 @@ const KNOWN_DOMAIN_INDICES = Object.freeze({
   tv: 3,
   games: 4,
   stepmania: 5,
+  guitar: 6,
 });
 
 export function domainHdIndex(domainId, usedIndices = new Set()) {

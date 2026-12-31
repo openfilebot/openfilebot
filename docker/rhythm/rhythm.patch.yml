@@ -1,0 +1,13 @@
+- insert:
+    - id: rhythm
+      name: 'dsh-rhythm'
+      config:
+        catalogPath: !!js >-
+          (() => {
+            const p = '/data/domains/' + process.env.HAVEN_DOMAIN + '/rhythm/catalog.json';
+            return process.getBuiltinModule('node:fs').existsSync(p) ? p : '';
+          })()
+        ignitionDb: !!js >-
+          process.env.HAVEN_DOMAIN === 'guitar' && process.getBuiltinModule('node:fs').existsSync('/data/domains/guitar/rhythm/catalog.db') ? '/data/domains/guitar/rhythm/catalog.db' : ''
+        downloadDir: !!js >-
+          process.env.HAVEN_DOMAIN === 'guitar' && process.getBuiltinModule('node:fs').existsSync('/data/domains/guitar/rhythm/downloads.db') ? '/data/domains/guitar/rhythm' : ''

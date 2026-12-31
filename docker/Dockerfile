@@ -114,29 +114,18 @@ COPY dsh-erc8004/ /opt/stack/dsh-erc8004/
 COPY dsh-bankr-launch/ /opt/stack/dsh-bankr-launch/
 COPY dsh-haven-aol/ /opt/stack/dsh-haven-aol/
 COPY dsh-persona/ /opt/stack/dsh-persona/
-# dsh-tool-prowlarr / dsh-tool-gazelle / dsh-tool-download live in the sibling dsh-arr repo;
-# clone it in-image (like haven-aol below) rather than COPY from ../dsh-arr,
-# which is outside this build context. Point DSH_ARR_REPO at dsh-arr's
-# remote (or a local path mirror) and DSH_ARR_REF at the desired ref.
-# Clone lands at /opt/dsh-arr and is kept: the copies under /opt/stack
-# resolve file:../dsh-arr/... only via the workspace install below; the
-# in-clone build resolves dsh-tool-download's file:../dsh-tool-prowlarr.
-ARG DSH_ARR_REPO=https://github.com/openfilebot/dsh-arr.git
-ARG DSH_ARR_REF=dece3f432c7993776a56667d7f1630524be59552
-# Pre-build the clone (dsh-tool-download snapshots dsh-tool-prowlarr's lib/
-# via its file: dep), then copy all three sibling packages into /opt/stack
-# and join them to the stack workspace so pnpm installs their peers.
-RUN git init -q /opt/dsh-arr && cd /opt/dsh-arr \
-    && git remote add origin "$DSH_ARR_REPO" \
-    && git fetch -q --depth 1 origin "$DSH_ARR_REF" && git checkout -q FETCH_HEAD \
-    && pnpm install --no-frozen-lockfile --ignore-scripts \
-    && pnpm -r --workspace-concurrency=1 run build \
-    && cp -a /opt/dsh-arr/dsh-tool-prowlarr /opt/stack/dsh-tool-prowlarr \
-    && cp -a /opt/dsh-arr/dsh-tool-gazelle /opt/stack/dsh-tool-gazelle \
-    && cp -a /opt/dsh-arr/dsh-tool-download /opt/stack/dsh-tool-download \
-    && rm -rf /opt/stack/dsh-tool-prowlarr/node_modules /opt/stack/dsh-tool-gazelle/node_modules /opt/stack/dsh-tool-download/node_modules
-RUN sed -i '/^  - dsh-goal-autonomy$/a\  - dsh-tool-prowlarr\n  - dsh-tool-gazelle\n  - dsh-tool-download' /opt/stack/pnpm-workspace.yaml \
-    && grep -A2 'dsh-goal-autonomy' /opt/stack/pnpm-workspace.yaml
+# Same checked-out sources as CI. Rhythm is optional; the standalone downloader is not.
+ARG DSH_ARR_REPO
+ARG DSH_ARR_REF
+ARG DSH_DOWNLOAD_REPO
+ARG DSH_DOWNLOAD_REF
+ARG DSH_RHYTHM_REPO
+ARG DSH_RHYTHM_REF
+ARG WITH_RHYTHM=0
+COPY docker/media-sources.sh /tmp/media-sources.sh
+RUN sh /tmp/media-sources.sh /opt/stack native
+COPY docker/rhythm/ /tmp/rhythm/
+RUN if [ "$WITH_RHYTHM" = 1 ]; then sh /tmp/rhythm/install.sh native; fi
 COPY dsh-observatory/ /opt/stack/dsh-observatory/
 COPY dsh-exactly-once/ /opt/stack/dsh-exactly-once/
 COPY dsh-agent-herald/ /opt/stack/dsh-agent-herald/
@@ -187,6 +176,7 @@ RUN dsh plugin --profile agent add \
       /opt/stack/dsh-tool-gazelle \
       /opt/stack/dsh-tool-download /opt/stack/dsh-observatory \
       /opt/stack/dsh-agent-herald /opt/stack/dsh-goal-autonomy /opt/stack/dsh-geo \
+    && if [ "$WITH_RHYTHM" = 1 ]; then dsh plugin --profile agent add /opt/stack/dsh-rhythm; fi \
     && dsh plugin --profile agent add @xmtp/node-sdk@8.0.0 \
     && dsh --profile agent --dump-default-config > /dev/null \
     && node --input-type=module -e "await import('/opt/stack/dsh-wallet/lib/index.js'); await import('/opt/stack/dsh-geo/lib/index.js'); await import('/opt/stack/dsh-channel-xmtp/lib/index.js'); await import('/opt/stack/dsh-tool-gazelle/lib/index.js'); await import('/opt/stack/dsh-tool-download/lib/index.js'); await import('/opt/stack/dsh-observatory/lib/index.js'); await import('/opt/stack/dsh-exactly-once/lib/index.js'); await import('/opt/stack/dsh-agent-herald/lib/index.js'); console.log('stack import gate: OK')" \

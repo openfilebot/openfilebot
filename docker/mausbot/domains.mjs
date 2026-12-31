@@ -74,12 +74,19 @@ export const FLEET_DOMAINS = Object.freeze([
     displayName: 'Haven StepMania Harness (dsh)',
     arkivGroup: 'haven.game.stepmania',
     patrolCron: '10 1,7,13,19 * * *',
-    extraPlugins: ['dsh-tool-stepmania'],
+    extraPlugins: [process.env.RHYTHM_ENABLED === '1' ? 'dsh-rhythm' : 'dsh-tool-stepmania'],
     playbookDirName: 'stepmania',
+  }),
+  Object.freeze({
+    id: 'guitar', hdIndex: 6, botName: 'Fretboard', agentName: 'Fretboard',
+    instanceId: 'dsh-guitar', profileName: 'acp-guitar',
+    displayName: 'Guitar charts (dsh)', arkivGroup: 'haven.guitar.full',
+    patrolCron: '25 * * * *', extraPlugins: ['dsh-rhythm'], playbookDirName: 'guitar',
   }),
 ]);
 
-export const DEFAULT_DOMAIN_IDS = Object.freeze(FLEET_DOMAINS.map((d) => d.id));
+const defaults = FLEET_DOMAINS.filter(d => d.id !== 'guitar');
+export const DEFAULT_DOMAIN_IDS = Object.freeze(defaults.map(d => d.id));
 
 /**
  * Resolve active domain descriptors from `env.HAVEN_DOMAINS` (comma-separated)
@@ -87,19 +94,19 @@ export const DEFAULT_DOMAIN_IDS = Object.freeze(FLEET_DOMAINS.map((d) => d.id));
  */
 export function resolveActiveDomains(env = process.env) {
   const raw = String(env.HAVEN_DOMAINS ?? '').trim();
-  if (!raw) return [...FLEET_DOMAINS];
+  if (!raw) return [...defaults];
   const requested = raw
     .split(',')
     .map((s) => s.trim().toLowerCase())
     .filter(Boolean);
-  if (requested.length === 0) return [...FLEET_DOMAINS];
+  if (requested.length === 0) return [...defaults];
   const byId = new Map(FLEET_DOMAINS.map((d) => [d.id, d]));
   const seen = new Set();
   const out = [];
   for (const id of requested) {
     const spec = byId.get(id);
     if (!spec) {
-      throw new Error(`Unknown HAVEN_DOMAINS entry "${id}". Known domains: ${DEFAULT_DOMAIN_IDS.join(', ')}`);
+      throw new Error(`Unknown HAVEN_DOMAINS entry "${id}". Known domains: ${[...byId.keys()].join(', ')}`);
     }
     if (!seen.has(id)) {
       seen.add(id);

@@ -768,6 +768,12 @@ describe('operator CLI ergonomics (flight-check, bot-focus, ofm-launcher, root s
     expect(plan.bots.every(b => b.hasAvatar && b.skills.length >= 3)).toBe(true)
   })
 
+  it('keeps guitar opt-in and loads the Fretboard instructions on request', () => {
+    expect(inspectFleetPlan({}).bots.map(b => b.domainId)).not.toContain('guitar')
+    const plan = inspectFleetPlan({ HAVEN_DOMAINS: 'guitar,stepmania' })
+    expect(plan.bots.map(b => b.domainId)).toEqual(['guitar', 'stepmania'])
+  })
+
   it('ships LF-normalized root operator scripts with --help and unknown-flag diagnostics', () => {
     for (const rel of ['../../quickstart.sh', '../../show-convos-qr.sh', '../../show-xmtp-qr.sh']) {
       const text = readFileSync(new URL(rel, import.meta.url), 'utf8')

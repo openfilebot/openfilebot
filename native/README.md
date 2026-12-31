@@ -49,12 +49,15 @@ pnpm install --no-frozen-lockfile && pnpm -r build
 # packages from the previous version (same set as the Dockerfile; STACK is
 # this checkout). Idempotent; profile sessions and cordis.patch.yml are kept.
 STACK=$PWD
+# Build the standalone downloader and link the same Prowlarr package used by discovery.
+(cd "$STACK/../dsh-tool-download" && pnpm install --frozen-lockfile --ignore-scripts && pnpm build &&
+  ln -sfn "$STACK/../dsh-arr/dsh-tool-prowlarr" node_modules/dsh-tool-prowlarr)
 dsh plugin --profile herald add \
   "$STACK/dsh-exactly-once" "$STACK/dsh-wallet" "$STACK/dsh-wallet-ethereum" \
   "$STACK/dsh-wallet-tools" "$STACK/dsh-treasury" "$STACK/dsh-channel-xmtp" \
   "$STACK/dsh-storage-synapse" "$STACK/dsh-arkiv" "$STACK/dsh-erc8004" \
   "$STACK/dsh-bankr-launch" "$STACK/dsh-haven-aol" "$STACK/dsh-persona" \
-  "$STACK/../dsh-arr/dsh-tool-prowlarr" "$STACK/../dsh-arr/dsh-tool-download" \
+  "$STACK/../dsh-arr/dsh-tool-prowlarr" "$STACK/../dsh-tool-download" \
   "$STACK/dsh-observatory" "$STACK/dsh-agent-herald" "$STACK/dsh-goal-autonomy"
 dsh plugin --profile herald add @xmtp/node-sdk@8.0.0
 pip3 install 'mutagen==1.48.1' # ID3 chapters for merged MP3s (process.md §1 step 2)

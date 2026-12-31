@@ -186,37 +186,25 @@ COPY dsh-erc8004/ /opt/stack/dsh-erc8004/
 COPY dsh-bankr-launch/ /opt/stack/dsh-bankr-launch/
 COPY dsh-haven-aol/ /opt/stack/dsh-haven-aol/
 COPY dsh-persona/ /opt/stack/dsh-persona/
-# dsh-tool-prowlarr / dsh-tool-gazelle / dsh-tool-download live in the sibling dsh-arr repo;
-# clone it in-image (like haven-aol below) rather than COPY from ../dsh-arr,
-# which is outside this build context. Point DSH_ARR_REPO at dsh-arr's
-# remote (or a local path mirror) and DSH_ARR_REF at the desired ref.
-# Clone lands at /opt/dsh-arr and is kept: the copies under /opt/stack
-# resolve file:../dsh-arr/... only via the workspace install below; the
-# in-clone build resolves dsh-tool-download's file:../dsh-tool-prowlarr.
-ARG DSH_ARR_REPO=https://github.com/openfilebot/dsh-arr.git
-ARG DSH_ARR_REF=dece3f432c7993776a56667d7f1630524be59552
-# Pre-build the clone (dsh-tool-download snapshots dsh-tool-prowlarr's lib/
-# via its file: dep), then copy all three sibling packages into /opt/stack
-# and join them to the stack workspace so pnpm installs their peers.
-RUN git init -q /opt/dsh-arr && cd /opt/dsh-arr \
-    && git remote add origin "$DSH_ARR_REPO" \
-    && git fetch -q --depth 1 origin "$DSH_ARR_REF" && git checkout -q FETCH_HEAD \
-    && pnpm install --no-frozen-lockfile --ignore-scripts \
-    && pnpm -r --workspace-concurrency=1 run build \
-    && cp -a /opt/dsh-arr/dsh-tool-prowlarr /opt/stack/dsh-tool-prowlarr \
-    && cp -a /opt/dsh-arr/dsh-tool-gazelle /opt/stack/dsh-tool-gazelle \
-    && cp -a /opt/dsh-arr/dsh-tool-download /opt/stack/dsh-tool-download \
-    && cp -a /opt/dsh-arr/dsh-tool-simkl /opt/stack/dsh-tool-simkl \
-    && cp -a /opt/dsh-arr/dsh-tool-tag /opt/stack/dsh-tool-tag \
-    && rm -rf /opt/stack/dsh-tool-prowlarr/node_modules /opt/stack/dsh-tool-gazelle/node_modules /opt/stack/dsh-tool-download/node_modules /opt/stack/dsh-tool-simkl/node_modules /opt/stack/dsh-tool-tag/node_modules
-RUN sed -i '/^  - dsh-goal-autonomy$/a\  - dsh-tool-prowlarr\n  - dsh-tool-gazelle\n  - dsh-tool-download\n  - dsh-tool-simkl\n  - dsh-tool-tag' /opt/stack/pnpm-workspace.yaml \
-    && grep -A5 'dsh-goal-autonomy' /opt/stack/pnpm-workspace.yaml
+# Same checked-out sources as CI. Rhythm is optional; the standalone downloader is not.
+ARG DSH_ARR_REPO
+ARG DSH_ARR_REF
+ARG DSH_DOWNLOAD_REPO
+ARG DSH_DOWNLOAD_REF
+ARG DSH_RHYTHM_REPO
+ARG DSH_RHYTHM_REF
+ARG WITH_RHYTHM=0
+COPY docker/media-sources.sh /tmp/media-sources.sh
+RUN sh /tmp/media-sources.sh /opt/stack mausbot
+COPY docker/rhythm/ /tmp/rhythm/
+RUN if [ "$WITH_RHYTHM" = 1 ]; then sh /tmp/rhythm/install.sh mausbot; fi
 COPY dsh-observatory/ /opt/stack/dsh-observatory/
 COPY dsh-exactly-once/ /opt/stack/dsh-exactly-once/
 COPY dsh-agent-herald/ /opt/stack/dsh-agent-herald/
 COPY dsh-goal-autonomy/ /opt/stack/dsh-goal-autonomy/
 COPY dsh-geo/ /opt/stack/dsh-geo/
 COPY dsh-tool-stepmania/ /opt/stack/dsh-tool-stepmania/
+ENV RHYTHM_ENABLED=${WITH_RHYTHM}
 
 # Pinned sibling SDK sources (keep in sync with docker/Dockerfile and ci.yml).
 # Download the pinned commit tarball via curl with retries instead of `git fetch`
@@ -265,7 +253,12 @@ RUN CORE_PLUGINS="/opt/stack/dsh-exactly-once /opt/stack/dsh-wallet /opt/stack/d
     && DSH_HOME=/opt/dsh-skel dsh plugin --profile acp-movies add $CORE_PLUGINS /opt/stack/dsh-tool-simkl /opt/stack/dsh-tool-tag \
     && DSH_HOME=/opt/dsh-skel dsh plugin --profile acp-tv add $CORE_PLUGINS /opt/stack/dsh-tool-simkl /opt/stack/dsh-tool-tag \
     && DSH_HOME=/opt/dsh-skel dsh plugin --profile acp-games add $CORE_PLUGINS \
-    && DSH_HOME=/opt/dsh-skel dsh plugin --profile acp-stepmania add $CORE_PLUGINS /opt/stack/dsh-tool-stepmania \
+    && if [ "$WITH_RHYTHM" = 1 ]; then \
+         DSH_HOME=/opt/dsh-skel dsh --profile acp-guitar --from-default-profile acp --dump-default-config >/dev/null \
+         && DSH_HOME=/opt/dsh-skel dsh plugin --profile acp-guitar add $CORE_PLUGINS /opt/stack/dsh-rhythm \
+         && DSH_HOME=/opt/dsh-skel dsh plugin --profile acp-stepmania add $CORE_PLUGINS /opt/stack/dsh-rhythm \
+         && DSH_HOME=/opt/dsh-skel HAVEN_DOMAIN=guitar MODEL_BASE_URL=https://example.invalid/v1 MODEL_ID=test-model MODEL_API_KEY=dummy PROWLARR_API_KEY=dummy dsh --profile acp-guitar --patch /opt/agent/profile.acp.patch.yml --dump-config >/dev/null; \
+       else DSH_HOME=/opt/dsh-skel dsh plugin --profile acp-stepmania add $CORE_PLUGINS /opt/stack/dsh-tool-stepmania; fi \
     && node -e "const fs=require('fs'); for(const p of ['acp','acp-music','acp-movies','acp-tv','acp-games','acp-stepmania']){const b=JSON.parse(fs.readFileSync('/opt/dsh-skel/profiles/'+p+'/package.json','utf8')).dsh?.profile?.bundles||[]; if(!b.includes('@deepseek-ai/dsh-acp-app')) throw new Error(p+' missing @deepseek-ai/dsh-acp-app');} console.log('acp-app bundle gate: OK');" \
     && cat /opt/agent/profile.acp.patch.yml /opt/agent/profile.acp.music.patch.yml > /tmp/music.patch.yml \
     && for prof in acp acp-music; do \

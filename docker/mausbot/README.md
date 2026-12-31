@@ -120,6 +120,7 @@ On boot, OpenMausBot is pre-wired with **five independent DSH harness engine ins
 | `movies` | **Criterion** | `dsh-movies` | `acp-movies` (`ffprobe`, lossless MP4 `+faststart`) | `haven.video.full` | Cinema DataDAO `v3` / `v1` premieres |
 | `tv` | **Showrunner** | `dsh-tv` | `acp-tv` (episodic `SxxExx` + atomic `arkiv_create_entities` `v4` drips) | `haven.video.drip.series` / `.part` | TV DataDAO `v3` + `v4` season drips |
 | `games` | **Romulus** | `dsh-games` | `acp-games` (`7z`, `unzip`, `zstd`, CRC32/SHA-256 `MANIFEST.json`) | `haven.game.full` | Game Vault `v3` + `v1`/`v4` releases |
+| `guitar` (opt-in) | **Fretboard** | `dsh-guitar` | `acp-guitar` ([rhythm build](../rhythm/README.md): `rhythm_search` shared with Stepper) | `haven.guitar.full` | Guitar chart releases |
 | `stepmania` | **Stepper** | `dsh-stepmania` | `acp-stepmania` (+ `dsh-tool-stepmania`: `.sm`/`.ssc` parser & `.smpack.zip` builder) | `haven.game.stepmania` | Rhythm DataDAO `v3` + `v4` tournament packs |
 
 - **Subset selection**: Set `-e HAVEN_DOMAINS=music,stepmania` to enable only selected domains (defaults to all 5).
