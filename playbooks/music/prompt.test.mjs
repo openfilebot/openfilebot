@@ -20,6 +20,8 @@ for (const folder of ['music', 'harold']) {
   process.env.HAROLD_BOT_MD = fileURLToPath(new URL('../' + folder + '/bot.md', import.meta.url))
   const loaded = loadPlaybook('music')
   assert.equal(loaded.botMdPath, process.env.HAROLD_BOT_MD)
+  const acquisitionText = list => list.find(s => s.name === 'acquisition').text.replaceAll('\r\n', '\n').trim()
+  assert.equal(acquisitionText(loaded.skills), acquisitionText(skills), 'Tracker and queue rules must match across Harold loaders')
   const domain = readFileSync(loaded.domainMdPath, 'utf8')
   for (const instructions of [loaded.soul, domain]) {
     assert.match(instructions, /mix or playlist, choose the tracks and their order by default/i)
