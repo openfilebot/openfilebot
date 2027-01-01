@@ -34,19 +34,26 @@ for pkg in dsh-tool-prowlarr dsh-tool-gazelle dsh-tool-simkl dsh-tool-tag dsh-to
     test ! -e "$dest/$pkg" || { echo "Refusing to replace $dest/$pkg" >&2; exit 1; }
     mv "$src" "$dest/$pkg"
     if [ -f "$dest/pnpm-workspace.yaml" ]; then
+        # The pinned sibling sources still target alpha.1. Compile the staged
+        # copies against the image SDK, including their runtime peer contracts.
+        node --input-type=module - "$dest/$pkg/package.json" <<'JS'
+import fs from 'node:fs'
+const file = process.argv[2]
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'))
+for (const deps of [pkg.dependencies, pkg.devDependencies, pkg.peerDependencies]) {
+  for (const [name, version] of Object.entries(deps ?? {})) {
+    if (name.startsWith('@deepseek-ai/dsh-') && version === '0.4.1-alpha.1')
+      deps[name] = '0.4.1-alpha.2'
+    if (name === '@deepseek-ai/cordis' && /^~?4\.3\.1-alpha\.1$/.test(version))
+      deps[name] = version.replace('alpha.1', 'alpha.3')
+    if (name === '@deepseek-ai/schemastery' && version === '3.21.1-alpha.1')
+      deps[name] = '3.21.1-alpha.3'
+  }
+}
+if (pkg.name === 'dsh-tool-download') pkg.dependencies['dsh-tool-prowlarr'] = 'workspace:*'
+fs.writeFileSync(file, JSON.stringify(pkg, null, 2))
+JS
         sed -i "/^  - dsh-goal-autonomy$/a\\  - $pkg" "$dest/pnpm-workspace.yaml"
         grep -qx "  - $pkg" "$dest/pnpm-workspace.yaml"
     fi
 done
-
-# Use the same Prowlarr link table as the discovery plugin. Do not change the
-# standalone package's manifest or frozen lock when CI checks it independently.
-if [ -f "$dest/pnpm-workspace.yaml" ]; then
-    node --input-type=module - "$dest/dsh-tool-download/package.json" <<'JS'
-import fs from 'node:fs'
-const file = process.argv[2]
-const pkg = JSON.parse(fs.readFileSync(file, 'utf8'))
-pkg.dependencies['dsh-tool-prowlarr'] = 'workspace:*'
-fs.writeFileSync(file, JSON.stringify(pkg, null, 2))
-JS
-fi

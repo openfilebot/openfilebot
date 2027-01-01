@@ -11,6 +11,23 @@ else
 fi
 cp package.json pnpm-workspace.yaml tsconfig.base.json .npmrc "$root/"
 sh docker/media-sources.sh "$root" mausbot
+node --input-type=module - "$root" <<'JS'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+const root = process.argv[2]
+for (const image of ['docker/Dockerfile', 'docker/Dockerfile.mausbot']) {
+  const runtime = fs.readFileSync(image, 'utf8').match(/@deepseek-ai\/dsh@([^\s]+)/)?.[1]
+  assert.ok(runtime, image)
+  for (const dir of fs.readdirSync(root).filter(d => d.startsWith('dsh-'))) {
+    const pkg = JSON.parse(fs.readFileSync(root + '/' + dir + '/package.json', 'utf8'))
+    assert.equal(pkg.peerDependencies['@deepseek-ai/dsh-tools'], runtime, image + ': ' + dir)
+    for (const deps of [pkg.devDependencies, pkg.peerDependencies, pkg.dependencies]) {
+      for (const [name, pin] of Object.entries(deps ?? {}))
+        if (name.startsWith('@deepseek-ai/dsh-')) assert.equal(pin, runtime, dir + ': ' + name)
+    }
+  }
+}
+JS
 cd "$root"
 pnpm install --no-frozen-lockfile --ignore-scripts
 pnpm -r --workspace-concurrency=1 build
