@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import { runInNewContext } from 'node:vm'
 import { loadPlaybook } from '../../docker/mausbot/bot-focus-core.mjs'
 
 const source = fileURLToPath(new URL('./bot.md', import.meta.url))
@@ -56,6 +57,21 @@ assert.match(acquisition.text, /format and seeders on the\s+same tracker row as 
 assert.match(acquisition.text, /selected `ref` unchanged/)
 assert.match(acquisition.text, /do not resubmit pending jobs/i)
 assert.match(acquisition.text, /queue-only.*waitMs.*stop at the returned job ID\.\s+Do not poll or claim completion\. Otherwise wait for completion/i)
+// Exercise the shipped persona expression with synthetic domain settings only.
+const acp = readFileSync(new URL('../../docker/mausbot/profile.acp.patch.yml', import.meta.url), 'utf8')
+const prefix = acp.replaceAll('\r\n', '\n').match(/personaPrefix: !!js >-\n([\s\S]+?)\n    personaSuffix:/)[1]
+const render = domain => runInNewContext(prefix, { process: { env: { HAVEN_DOMAIN: domain } } }, { timeout: 1000 })
+const music = render('music')
+assert.match(music, /only private tracker results from prowlarr_search/)
+assert.match(music, /selected ref unchanged to download_file/)
+assert.match(music, /Search alone does not authorize a download/)
+assert.match(music, /waitMs=0.*job ID.*Publish only when authorized/)
+assert.doesNotMatch(music, /unless the user supplied|Treat listen\/play|rhythm_search/)
+for (const domain of ['movies', 'stepmania', '']) {
+  const general = render(domain)
+  assert.match(general, /MEDIA REQUESTS: .*direct download URL or magnet.*rhythm_search/)
+  assert.doesNotMatch(general, /MUSIC REQUESTS:/)
+}
 for (const file of ['docker/mausbot/profile.acp.patch.yml', 'docker/profile.patch.yml', 'dsh-persona/cordis.patch.yml', 'native/herald.patch.yml']) {
   const policy = readFileSync(new URL('../../' + file, import.meta.url), 'utf8')
   assert.match(policy, /queue-only requests, submit once with waitMs=0 and stop at the returned job ID\. Otherwise wait for completion; use download_status on demand, never in a loop\. Publish only when authorized\./, file)
