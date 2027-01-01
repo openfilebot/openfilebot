@@ -8,6 +8,11 @@ description: Save tracks, playlists or albums as one MP3 with artwork and ID3 ch
 For a mix or playlist, choose a sequence that fits the brief, not the file listing.
 Preserve album order for an intact album. Honor any explicit sequence the listener supplied.
 
+Probe each selected audio stream with ffprobe (`codec_name,bit_rate`), not the container.
+For lossless inputs default to MP3 VBR V2 (`-q:a 2`). If any input is lossy,
+use the lowest known lossy bitrate as a ceiling for the whole mix, not a target.
+Use `-b:a` at or below that ceiling. Verify the output audio bitrate; never guess missing rates.
+
 Quote paths in the writable workspace. For sequential playback, join decoded tracks in the selected order
 with FFmpeg's `concat` filter. Map the joined audio stream and encode once to a new MP3
 with `libmp3lame`. Multiple inputs alone do not join tracks; `amix` overlays them.

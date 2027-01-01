@@ -8,6 +8,11 @@ description: FLAC-to-MP3 conversion with embedded artwork and ID3 chapters (ffmp
 For a mix or playlist, choose a sequence that fits the brief, not the file listing.
 Preserve album order for an intact album. Honor any explicit sequence the listener supplied.
 
+Probe each selected audio stream with ffprobe (`codec_name,bit_rate`), not the container.
+For lossless inputs default to MP3 VBR V2 (`-q:a 2`). If any input is lossy,
+use the lowest known lossy bitrate as a ceiling for the whole mix, not a target.
+Use `-b:a` at or below that ceiling. Verify the output audio bitrate; never guess missing rates.
+
 The image ships `ffmpeg` and `python3-mutagen`. Pipeline:
 
 1. Decode FLAC → WAV/PCM with ffmpeg (quote all paths).
