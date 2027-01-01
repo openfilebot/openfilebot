@@ -16,6 +16,24 @@ assert.match(soul, /stay local.*ask only for missing information/i)
 assert.match(soul, /choose the tracks and their order by default/i)
 assert.match(soul, /opening, transitions and ending.*mood or occasion/i)
 assert.match(soul, /honor explicit requests.*don't ask the listener to sequence/i)
+for (const folder of ['music', 'harold']) {
+  process.env.HAROLD_BOT_MD = fileURLToPath(new URL('../' + folder + '/bot.md', import.meta.url))
+  const loaded = loadPlaybook('music')
+  assert.equal(loaded.botMdPath, process.env.HAROLD_BOT_MD)
+  const domain = readFileSync(loaded.domainMdPath, 'utf8')
+  for (const instructions of [loaded.soul, domain]) {
+    assert.match(instructions, /mix or playlist, choose the tracks and their order by default/i)
+    assert.match(instructions, /don't ask the listener to sequence/i)
+    assert.doesNotMatch(instructions, /yt-dlp|when curating playlists or exploring/i)
+  }
+  assert.match(domain, /## Album release preparation[^#]+exact disc\+track order/)
+  const skill = loaded.skills.find(s => s.name === 'chaptering')
+  assert.match(skill.text, /choose a sequence that fits the brief, not the file listing/i)
+  assert.match(skill.text, /preserve album order for an intact album/i)
+  assert.match(skill.text, /local save.*stop/i)
+  assert.match(skill.text, /only for an explicitly authorized release/i)
+}
+process.env.HAROLD_BOT_MD = source
 assert.match(soul, /private tracker.*prowlarr_search/i)
 assert.match(soul, /truncated.*no eligible seeded match.*widen/i)
 assert.match(soul, /ref, format and seeder count.*same result/i)

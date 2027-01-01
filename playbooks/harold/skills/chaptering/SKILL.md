@@ -5,6 +5,9 @@ description: FLAC-to-MP3 conversion with embedded artwork and ID3 chapters (ffmp
 
 # Chaptering
 
+For a mix or playlist, choose a sequence that fits the brief, not the file listing.
+Preserve album order for an intact album. Honor any explicit sequence the listener supplied.
+
 The image ships `ffmpeg` and `python3-mutagen`. Pipeline:
 
 1. Decode FLAC → WAV/PCM with ffmpeg (quote all paths).
@@ -22,4 +25,5 @@ The image ships `ffmpeg` and `python3-mutagen`. Pipeline:
   frame ID (use `chap.sub_frames['TIT2'].text[0]` or `chap.sub_frames.values()`).
 - Embed front-cover artwork so players that ignore chapters still show art.
 - Verify the result: re-read tags with mutagen and confirm every chapter
-  title/time survived, then hand the MP3 to `skills/release-gating`.
+  title/time survived. For a local save, report the verified path and stop.
+  Use `skills/release-gating` only for an explicitly authorized release.

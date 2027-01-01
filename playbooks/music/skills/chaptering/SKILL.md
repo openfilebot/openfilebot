@@ -5,6 +5,9 @@ description: Save tracks, playlists or albums as one MP3 with artwork and ID3 ch
 
 # Chaptering
 
+For a mix or playlist, choose a sequence that fits the brief, not the file listing.
+Preserve album order for an intact album. Honor any explicit sequence the listener supplied.
+
 Quote paths in the writable workspace. For sequential playback, join decoded tracks in the selected order
 with FFmpeg's `concat` filter. Map the joined audio stream and encode once to a new MP3
 with `libmp3lame`. Multiple inputs alone do not join tracks; `amix` overlays them.
