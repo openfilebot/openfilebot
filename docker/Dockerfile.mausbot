@@ -10,8 +10,8 @@
 # All state lives in /data. See docker/README.md for run instructions.
 # Pin the base by digest so an upstream `:latest` move cannot silently change
 # MausBot beneath a released image. Override with --build-arg OMB_IMAGE=... to
-# move to a newer verified MausBot (this digest is v0.1.215, bumped 2026-12-23).
-ARG OMB_IMAGE=ghcr.io/milind-soni/openmausbot@sha256:71f227c7fb1cf160116ec11b7f7f1f1eb4e40a348e4a505603975b6bb9d7a9c2
+# move to a newer verified MausBot (this digest is v0.1.228, bumped 2027-01-01).
+ARG OMB_IMAGE=ghcr.io/milind-soni/openmausbot@sha256:95d8f106c4c6e2e45ffc8aa5c28b99be3565ea52456bc972821ad68ff553dd06
 FROM ${OMB_IMAGE}
 
 USER root
@@ -64,7 +64,7 @@ RUN case "${TARGETARCH}" in \
 # plugin's @deepseek-ai/dsh-* peers against this runtime version at
 # `dsh plugin add` and profile boot, so this pin must equal the stack's peers.
 RUN npm i -g --allow-scripts=@deepseek-ai/dsh-subprocess-local,koffi,node-pty,protobufjs \
-      @deepseek-ai/dsh@0.4.1-alpha.1 pnpm@12.31.0 \
+      @deepseek-ai/dsh@0.4.1-alpha.2 pnpm@12.31.0 \
     && npm cache clean --force
 
 # Agent helper runtime: keys.mjs (--no-xmtp) needs only viem.
@@ -80,7 +80,7 @@ RUN cd /opt/agent && npm i --omit=dev --no-audit --no-fund \
 # for a slimmer image without Bun or `/opt/ofm`.
 ARG WITH_OFM=1
 ARG OFM_REPO=https://github.com/Ebony-Vinyl/dsh-our-free-model.git
-ARG OFM_REF=v3.2.10
+ARG OFM_REF=v3.2.14
 ARG BUN_VERSION=1.5.0
 ARG BUN_SHA256_AMD64=a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e
 ARG BUN_SHA256_ARM64=24f0230bcb70747cf48920197a22ba4e057d67636381a3a764b6a77f7062f159

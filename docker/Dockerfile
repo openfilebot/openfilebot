@@ -44,7 +44,7 @@ RUN case "${TARGETARCH}" in \
 # Published CLIs (pinned) + pnpm for profile assembly. dsh gates every
 # plugin's @deepseek-ai/dsh-* peers against this runtime version at
 # `dsh plugin add` and profile boot, so this pin must equal the stack's peers.
-RUN npm i -g @deepseek-ai/dsh@0.4.1-alpha.1 @xmtp/convos-cli@0.10.23 pnpm@12.31.0 \
+RUN npm i -g @deepseek-ai/dsh@0.4.1-alpha.2 @xmtp/convos-cli@0.10.23 pnpm@12.31.0 \
     && npm cache clean --force
 
 # Agent helper runtime: keys.mjs resolves these from sibling node_modules
@@ -59,7 +59,7 @@ RUN cd /opt/agent && npm i --omit=dev --no-audit --no-fund \
 # Pass `--build-arg WITH_OFM=0` for a slimmer image without Bun or `/opt/ofm`.
 ARG WITH_OFM=1
 ARG OFM_REPO=https://github.com/Ebony-Vinyl/dsh-our-free-model.git
-ARG OFM_REF=v3.2.10
+ARG OFM_REF=v3.2.14
 ARG BUN_VERSION=1.5.0
 ARG BUN_SHA256_AMD64=a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e
 ARG BUN_SHA256_ARM64=24f0230bcb70747cf48920197a22ba4e057d67636381a3a764b6a77f7062f159
