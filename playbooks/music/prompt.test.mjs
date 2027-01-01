@@ -35,7 +35,8 @@ for (const folder of ['music', 'harold']) {
   assert.match(skill.text, /local save.*stop/i)
   assert.match(skill.text, /only for an explicitly authorized release/i)
   assert.match(skill.text, /VBR V2 .*?-q:a 2/)
-  assert.match(skill.text, /lowest known lossy bitrate as a ceiling.*\s+Use `-b:a` at or below/)
+  assert.match(skill.text, /lowest known lossy bitrate as a ceiling.*\s+Round down to a supported MP3 rate/)
+  assert.match(skill.text, /Verify the encoded audio stays\s+within the ceiling before delivery/)
   assert.doesNotMatch(domain, /prefer lossless/i)
 }
 process.env.HAROLD_BOT_MD = source

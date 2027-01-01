@@ -11,7 +11,8 @@ Preserve album order for an intact album. Honor any explicit sequence the listen
 Probe each selected audio stream with ffprobe (`codec_name,bit_rate`), not the container.
 For lossless inputs default to MP3 VBR V2 (`-q:a 2`). If any input is lossy,
 use the lowest known lossy bitrate as a ceiling for the whole mix, not a target.
-Use `-b:a` at or below that ceiling. Verify the output audio bitrate; never guess missing rates.
+Round down to a supported MP3 rate for `-b:a`. Verify the encoded audio stays
+within the ceiling before delivery; never guess missing rates.
 
 Quote paths in the writable workspace. For sequential playback, join decoded tracks in the selected order
 with FFmpeg's `concat` filter. Map the joined audio stream and encode once to a new MP3
