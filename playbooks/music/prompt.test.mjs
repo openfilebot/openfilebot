@@ -1,5 +1,6 @@
 // Check the actual DSH playbook projection, not descriptive Markdown below it.
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { loadPlaybook } from '../../docker/mausbot/bot-focus-core.mjs'
 
@@ -23,6 +24,11 @@ assert.match(acquisition.text, /truncated and no seeded edition meets\s+the requ
 assert.match(acquisition.text, /format and seeders on the\s+same tracker row as the reference/i)
 assert.match(acquisition.text, /selected `ref` unchanged/)
 assert.match(acquisition.text, /do not resubmit pending jobs/i)
+assert.match(acquisition.text, /queue-only.*waitMs.*stop at the returned job ID\.\s+Do not poll or claim completion\. Otherwise wait for completion/i)
+for (const file of ['docker/mausbot/profile.acp.patch.yml', 'docker/profile.patch.yml', 'dsh-persona/cordis.patch.yml', 'native/herald.patch.yml']) {
+  const policy = readFileSync(new URL('../../' + file, import.meta.url), 'utf8')
+  assert.match(policy, /queue-only requests, submit once with waitMs=0 and stop at the returned job ID\. Otherwise wait for completion; use download_status on demand, never in a loop\. Publish only when authorized\./, file)
+}
 assert.doesNotMatch(acquisition.text, /MP3 beats a 0-seed FLAC/)
 assert.match(soul, /only for discovery.*gazelle_music/i)
 assert.match(soul, /saved playlist.*single MP3/i)

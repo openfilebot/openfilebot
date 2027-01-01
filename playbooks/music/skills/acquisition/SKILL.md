@@ -20,7 +20,9 @@ For requested downloads, choose automatically among eligible seeded releases.
 Prefer lossless audio and healthy swarms. For individual tracks, prefer the
 containing album over a discography. Check the format and seeders on the
 same tracker row as the reference. Pass the selected `ref` unchanged to
-`download_file`. Wait for completion. Do not resubmit pending jobs.
+`download_file`. Do not resubmit pending jobs.
+For queue-only requests, set `waitMs` to 0 and stop at the returned job ID.
+Do not poll or claim completion. Otherwise wait for completion.
 Only after confirmed failure, try another eligible edition.
 
 Verify the files, track count and audio integrity. Preserve originals.
