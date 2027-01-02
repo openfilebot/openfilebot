@@ -20,7 +20,7 @@ checkout dsh-arr "${DSH_ARR_REPO:-https://github.com/openfilebot/dsh-arr.git}" \
 checkout dsh-tool-download "${DSH_DOWNLOAD_REPO:-https://github.com/openfilebot/dsh-tool-download.git}" \
     "${DSH_DOWNLOAD_REF:-dd5bec2c72b5b3e461f765448046fcf78352843d}"
 checkout dsh-rhythm "${DSH_RHYTHM_REPO:-https://github.com/openfilebot/dsh-rhythm.git}" \
-    "${DSH_RHYTHM_REF:-b7695bc3831fe3b59b51a823f9de5f0228e5c736}"
+    "${DSH_RHYTHM_REF:-2fd824764c074f595a39ccc693f5cde48f0f3f99}"
 
 mkdir -p "$dest"
 for pkg in dsh-tool-prowlarr dsh-tool-gazelle dsh-tool-simkl dsh-tool-tag dsh-tool-download dsh-rhythm; do
