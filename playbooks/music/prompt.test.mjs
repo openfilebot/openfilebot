@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import { runInNewContext } from 'node:vm'
 import { loadPlaybook } from '../../docker/mausbot/bot-focus-core.mjs'
 
 const source = fileURLToPath(new URL('./bot.md', import.meta.url))
@@ -9,13 +10,10 @@ process.env.HAROLD_BOT_MD = source
 const { botMdPath, soul, skills } = loadPlaybook('music')
 assert.equal(botMdPath, source)
 assert.match(soul, /local music.*workspace.*metadata.*before asking/i)
-assert.match(soul, /local music.*bash.*current workspace.*find \. -type f/i)
-assert.match(soul, /ffprobe -v error -show_entries format=duration:format_tags=artist,title,bpm,tbpm "\$file"/)
-assert.match(soul, /timing and tempo.*audio or tags.*never guess/i)
-assert.match(soul, /stay local.*ask only for missing information/i)
-assert.match(soul, /choose the tracks and their order by default/i)
-assert.match(soul, /opening, transitions and ending.*mood or occasion/i)
-assert.match(soul, /honor explicit requests.*don't ask the listener to sequence/i)
+assert.match(soul, /preserve originals/i)
+assert.match(soul, /verify requested timing and tempo.*audio or tags/i)
+assert.match(soul, /never disclose secrets.*private tracker/i)
+assert.doesNotMatch(soul, /find \. -type f|ffprobe -v|at most two tracks|use the chaptering skill/i)
 for (const folder of ['music', 'harold']) {
   process.env.HAROLD_BOT_MD = fileURLToPath(new URL('../' + folder + '/bot.md', import.meta.url))
   const loaded = loadPlaybook('music')
@@ -40,10 +38,13 @@ for (const folder of ['music', 'harold']) {
   assert.doesNotMatch(domain, /prefer lossless/i)
 }
 process.env.HAROLD_BOT_MD = source
-assert.match(soul, /private tracker.*prowlarr_search/i)
-assert.match(soul, /truncated.*no eligible seeded match.*widen/i)
-assert.match(soul, /ref, format and seeder count.*same result/i)
-assert.match(soul, /prowlarr_search, not catalog statistics/i)
+assert.match(soul, /private tracker results establish availability/i)
+assert.match(soul, /reference, format and seeders to one result/i)
+assert.match(soul, /search alone never authorizes a download/i)
+assert.match(soul, /download only requested private tracker releases via download_file/i)
+const guide = readFileSync(new URL('./domain.md', import.meta.url), 'utf8')
+assert.match(guide, /contribute to Geo only with explicit permission/i)
+assert.doesNotMatch(guide, /use the chaptering skill/i)
 const acquisition = skills.find(s => s.name === 'acquisition')
 assert.match(acquisition.text, /search only.*stop/i)
 assert.match(acquisition.text, /track search misses, search by artist without the song title/i)
@@ -56,12 +57,27 @@ assert.match(acquisition.text, /format and seeders on the\s+same tracker row as 
 assert.match(acquisition.text, /selected `ref` unchanged/)
 assert.match(acquisition.text, /do not resubmit pending jobs/i)
 assert.match(acquisition.text, /queue-only.*waitMs.*stop at the returned job ID\.\s+Do not poll or claim completion\. Otherwise wait for completion/i)
+// Exercise the shipped persona expression with synthetic domain settings only.
+const acp = readFileSync(new URL('../../docker/mausbot/profile.acp.patch.yml', import.meta.url), 'utf8')
+const prefix = acp.replaceAll('\r\n', '\n').match(/personaPrefix: !!js >-\n([\s\S]+?)\n    personaSuffix:/)[1]
+const render = domain => runInNewContext(prefix, { process: { env: { HAVEN_DOMAIN: domain } } }, { timeout: 1000 })
+const music = render('music')
+assert.match(music, /only private tracker results from prowlarr_search/)
+assert.match(music, /selected ref unchanged to download_file/)
+assert.match(music, /Search alone does not authorize a download/)
+assert.match(music, /waitMs=0.*job ID.*Publish only when authorized/)
+assert.doesNotMatch(music, /unless the user supplied|Treat listen\/play|rhythm_search/)
+for (const domain of ['movies', 'stepmania', '']) {
+  const general = render(domain)
+  assert.match(general, /MEDIA REQUESTS: .*direct download URL or magnet.*rhythm_search/)
+  assert.doesNotMatch(general, /MUSIC REQUESTS:/)
+}
 for (const file of ['docker/mausbot/profile.acp.patch.yml', 'docker/profile.patch.yml', 'dsh-persona/cordis.patch.yml', 'native/herald.patch.yml']) {
   const policy = readFileSync(new URL('../../' + file, import.meta.url), 'utf8')
   assert.match(policy, /queue-only requests, submit once with waitMs=0 and stop at the returned job ID\. Otherwise wait for completion; use download_status on demand, never in a loop\. Publish only when authorized\./, file)
 }
 assert.doesNotMatch(acquisition.text, /MP3 beats a 0-seed FLAC/)
-assert.match(soul, /only for discovery.*gazelle_music/i)
+assert.match(guide, /discovery.*gazelle_music.*prowlarr_search/i)
 assert.match(soul, /saved playlist.*single MP3/i)
 assert.doesNotMatch(soul, /release or curate|when curating playlists or exploring/i)
 assert.match(soul, /explicitly authorized testnet release/i)
